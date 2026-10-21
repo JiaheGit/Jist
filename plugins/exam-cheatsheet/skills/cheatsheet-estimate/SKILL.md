@@ -1,0 +1,28 @@
+---
+name: cheatsheet-estimate
+description: Sub-skill 1 — Evaluate the length and A4 page budget of rough Word (.docx) notes, Markdown/text drafts, and images. Outputs Raw Length vs. Pass-1 Light Condensed Length, per-section density, orphan-tail lines, and candidate Level-2 abbreviations.
+---
+
+# Sub-Skill 1: Cheat Sheet Length & Budget Evaluator (`cheatsheet-estimate`)
+
+Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`6pt` EN / `5pt` CN) their current notes and images will occupy before committing to heavy edits.
+
+## Workflow
+1. **Ingest Input**:
+   - If the input is a rough `.docx`:
+     ```bash
+     python3 "../exam-cheatsheet/scripts/build.py" extract-docx "<input.docx>" -o "<work_dir>"
+     ```
+   - If the input is `text.md` + external images folder:
+     ```bash
+     python3 "../exam-cheatsheet/scripts/build.py" ingest-folder --text "<text.md>" --images-dir "<images_dir>" -o "<work_dir>"
+     ```
+2. **Run Two-Stage Estimation**:
+   ```bash
+   python3 "../exam-cheatsheet/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
+   ```
+3. **Report to User**:
+   - **Raw Length** (pages, columns, lines) vs. **Pass-1 Light Condensed Length** (after automatic lossless phrase tightening).
+   - **Projected Length After Candidate Level-2 Abbreviations**.
+   - **Section Breakdown** (lines, images, and tables per module).
+   - Ask the user to confirm the target page count (`1`, `2`, `3`... A4 pages) and which Level-2 abbreviations or content adjustments they want to apply next.

@@ -1,0 +1,20 @@
+{
+  "name": "exam-cheatsheet",
+  "interface": {
+    "displayName": "Exam Cheat Sheet Builder"
+  },
+  "plugins": [
+    {
+      "name": "exam-cheatsheet",
+      "source": {
+        "source": "local",
+        "path": "./plugins/exam-cheatsheet"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
