@@ -12,10 +12,15 @@ Use this sub-skill once the content and length of `draft.md` are finalized to ge
    ```bash
    python3 "../exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
    ```
-2. **Verify Output Integrity**:
+2. **Verify Output Integrity & Style**:
    ```bash
    python3 "../exam-cheatsheet/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
    ```
 3. **Deliver**:
-   - Confirm that `all_passed` is `true` (A4 Landscape, 4 columns, 3-color hierarchy `#000000` / `#215E99` / `#E97132`, all images within `2,444,750 EMU` column bounds, all tables `3840 dxa` wide, and page estimate `<= target_pages`).
+   - Confirm that `all_passed` is `true`:
+     - A4 Landscape, 4 columns, 3-color hierarchy (`#000000` / `#215E99` / `#E97132`)
+     - `orange_bound_with_italic: true` (100% of Orange Bold runs have `<w:i/>`)
+     - `orange_selective_vs_blue_underline: true` (Blue Underlined `++...++` is used generously alongside selective Orange Bold-Italic `***...***`)
+     - `bullet_ratio_within_limit: true` (`<= 8%` of body paragraphs are `ListParagraph` bullets)
+     - All images within `2,444,750 EMU` column bounds, all tables `3840 dxa` wide, and page estimate `<= target_pages`.
    - Provide a clickable `file://` link to the generated `.docx` in the user's working directory.

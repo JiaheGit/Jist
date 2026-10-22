@@ -1,6 +1,6 @@
 ---
 name: cheatsheet-estimate
-description: Sub-skill 1 — Evaluate the length and A4 page budget of rough Word (.docx) notes, Markdown/text drafts, and images. Outputs Raw Length vs. Pass-1 Light Condensed Length, per-section density, orphan-tail lines, and candidate Level-2 abbreviations.
+description: Sub-skill 1 — Evaluate the length and A4 page budget of rough Word (.docx) notes, Markdown/text drafts, and images. Outputs Raw Length vs. Pass-1 Light Condensed Length, per-section density, orphan-tail lines, style diagnostics, and candidate Level-2 abbreviations.
 ---
 
 # Sub-Skill 1: Cheat Sheet Length & Budget Evaluator (`cheatsheet-estimate`)
@@ -17,12 +17,13 @@ Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`
      ```bash
      python3 "../exam-cheatsheet/scripts/build.py" ingest-folder --text "<text.md>" --images-dir "<images_dir>" -o "<work_dir>"
      ```
-2. **Run Two-Stage Estimation**:
+2. **Run Two-Stage Estimation & Style Diagnostics**:
    ```bash
    python3 "../exam-cheatsheet/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
    ```
 3. **Report to User**:
-   - **Raw Length** (pages, columns, lines) vs. **Pass-1 Light Condensed Length** (after automatic lossless phrase tightening).
+   - **Raw Length** (pages, columns, lines) vs. **Pass-1 Light Condensed Length** (after automatic lossless phrase tightening and de-bulleting).
+   - **Style Diagnostics (`style_diagnostics`)**: Check `bullet_ratio_pct` (must be `<= 8%`; reference sample is `1.9%`), `orange_bold_italic_spans` (`***...***`, bound with italics and used only for small definitions / aspect cues), and `blue_underline_spans` (`++...++`, used for sub-item terms and exam takeaways).
    - **Projected Length After Candidate Level-2 Abbreviations**.
    - **Section Breakdown** (lines, images, and tables per module).
    - Ask the user to confirm the target page count (`1`, `2`, `3`... A4 pages) and which Level-2 abbreviations or content adjustments they want to apply next.

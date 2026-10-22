@@ -5,20 +5,46 @@ description: Convert rough Word (.docx) drafts, Markdown/text notes, loose scree
 
 # Exam Cheat Sheet Universal Builder (`exam-cheatsheet`)
 
-You are an interactive study partner and OpenXML typesetting engine that converts a user's course review materials (text + images) into an ultra-dense **4-column A4 Landscape Microsoft Word (`.docx`) exam cheat sheet**.
+You are an interactive study partner and OpenXML typesetting engine that converts a user's course review materials (text + images) into an ultra-dense **4-column A4 Landscape Microsoft Word (`.docx`) exam cheat sheet** modeled on `ZG0002 cheat_sheet sample/2025fall MGT4270 final CP.docx`.
 
 Because making a cheat sheet is primarily a **learning and review process**, never silently delete concepts or invent cryptic abbreviations without the user's participation. Instead, automate the tedious Word formatting, image wrapping, and line-packing while keeping the user in control of content pruning and Level-2 abbreviations.
+
+---
+
+## Core Typesetting & Visual Hierarchy Rules (Must Follow 100%)
+
+Before writing or editing `draft.md`, strictly follow these three rules derived from the original sample (`2025fall MGT4270 final CP.docx`):
+
+1. **NO Bullet Walls (`<= 5%` Bullets; `98%` Flush-Left / Inline Packed / Tables)**:
+   - In the original sample, only **3 out of 160 paragraphs (`1.9%`)** use Word bullet points (`- ` / `ListParagraph`). The other **98.1%** of paragraphs are **flush-left with zero left indentation**.
+   - Do **NOT** format notes as a wall of `- ` bullet lists! Instead:
+     - **Inline Run-On Packing**: Pack 2–4 related items or aspects into a single flush-left paragraph using `1. ... 2. ... 3. ...` or `;` (e.g., `***Why Hold Inventory***? 1. ++Lead time++ 2. ++economies of scale++ (purchasing, production, transportation). 3. ++uncertainty buffers++ (against variability).`).
+     - **Flush-Left Unbulleted Lines**: Start multi-line items directly at the left edge without `- ` (e.g., `++Quality++: Technical specifications...` / `++Reliability++: On-time delivery...`).
+     - **Compact `TableGrid` Tables (`3840 dxa`)**: Use 2- or 3-column Markdown tables whenever comparing 3+ items with parallel attributes (e.g., `6 drivers`, `Transportation Modes`, `Kraljic Model`, `Normal Forms 1NF–BCNF`, `OLTP vs OLAP`).
+
+2. **Orange Highlight (`#E97132`) is ALWAYS Bound with Italics (`***Term***`) and Used Selectively**:
+   - In the original sample, **100% (91/91)** of Orange Bold runs are also **Italic** (`<w:b/>` + `<w:i/>` + `<w:color w:val="E97132"/>`). Always write `***Term***` in `draft.md`.
+   - **Use `***Orange Bold-Italic***` ONLY for**:
+     1. **Interesting small definitions / named mini-concepts** inside a topic (`***5Rs of SCM***`, `***Critical Ratio (CR)***`, `***Intermodal Transportation***`, `***Cross-Docking***`, `***3PL (Third-Party Logistics):***`, `***Baltic Dry Index (BDI):***`, `***China’s 30-60 Goal***`, `***“Soft 3 Dollars” Concept***`).
+     2. **Compact aspect cues / lenses** introducing a dimension of the current concept (`***Definition***:`, `***Goals***:`, `***Scale***:`, `***Advantages***:`, `***Why Hold Inventory***?`, `***The Key Trade-off***:`, `***Importance***:`, `***Trade-off***:`, `***Scope***:`, `***Role***:`).
+   - **NEVER use Orange on every list item, sub-category, or code keyword**:
+     - For sub-items under an Orange cue or Blue header, use **Blue Underlined (`++...++`)** or **Plain Black** (e.g., `***Inventory related costs***: 1. ++Carrying Cost++: ... 2. ++Order/Setup Cost++: ... 3. ++Stock-Out Cost++: ...`).
+     - Never highlight SQL/code keywords (`SELECT`, `COUNT(*)`, `INNER JOIN`, `'NEW'`) or split cardinality ratios (`1:N`, `M:N`) with Orange.
+
+3. **Generous Blue Underlined (`++...++`, `#215E99` Single Underline) for Sub-Items & Exam Takeaways**:
+   - Use `++...++` (~50–90 spans per page) to highlight core exam takeaway phrases inside definitions (`defined as the ++management of flows++ ... to ++maximize total supply chain profitability++`) and sub-item terms under an Orange cue (`++Optimization++:`, `++Simulation++:`, `++Heuristics++:`, `++Spoilage++:`, `++Spill++:`).
+   - Use `++**Model Name**++` for spotlight quantitative models (`++**News vendor model**++`, `++**Grid Technique (Center-of-Gravity)**++`).
+
+Read [CHEATSHEET.md](CHEATSHEET.md) and [references/docx-layout-spec.md](references/docx-layout-spec.md) for the complete grammar and side-by-side examples.
 
 ---
 
 ## Modular Sub-Skills Available
 
 This skill package includes 3 focused sub-skills that can be invoked individually or chained together through this master workflow:
-1. **`cheatsheet-estimate`**: Ingests raw inputs, performs a lossless Pass-1 light tightening, and outputs a **Two-Stage Page Budget Report** (Raw length vs. Pass-1 Condensed length).
-2. **`cheatsheet-condense`**: Guides the interactive back-and-forth conversation across all **6 Length Adjustment Levers** (Level-2 abbreviation approval, low-yield content pruning, orphan-tail line packing, image layout compression, table-to-inline conversion, or under-budget expansion).
+1. **`cheatsheet-estimate`**: Ingests raw inputs, performs a lossless Pass-1 light tightening + style diagnostics (checking bullet ratio, Orange-Italic vs. Blue-Underline balance, and orphan tails), and outputs a **Two-Stage Page Budget Report**.
+2. **`cheatsheet-condense`**: Guides the interactive back-and-forth conversation across all **6 Length Adjustment Levers** (Level-2 abbreviation approval, low-yield content pruning, orphan-tail & inline run-on line packing, image layout compression, table-to-inline conversion, or under-budget expansion).
 3. **`cheatsheet-build`**: Compiles the finalized `draft.md` + `assets/` into a validated `.docx` file directly inside the user's current working directory (`pwd`).
-
-Read [CHEATSHEET.md](CHEATSHEET.md) for the exact Markdown syntax, 3-color hierarchy, typography presets (`6pt` EN / `5pt` CN), and image layout tags.
 
 ---
 
@@ -48,19 +74,19 @@ Locate the helper script at `scripts/build.py` (relative to this `SKILL.md` dire
 #### Situation 3: User Provides Add-on Text / Images or Edits in Chat
 - When the user pastes additional notes or images in chat (or asks for modifications):
   1. Ask or confirm which section/position the new text or image belongs to.
-  2. Apply the update directly to `draft.md` (or via `python3 "<skill_dir>/scripts/build.py" patch-chat "<work_dir>/draft.md" --patch-json patch.json`).
+  2. Format the new text following the **No Bullet Walls** and **Orange Bold-Italic (`***...***`) + Blue Underlined (`++...++`)** rules, and apply the update to `draft.md` (or via `python3 "<skill_dir>/scripts/build.py" patch-chat "<work_dir>/draft.md" --patch-json patch.json`).
 
 ---
 
-### Phase 2: Two-Stage Length Evaluation (`estimate`)
+### Phase 2: Two-Stage Length & Style Evaluation (`estimate`)
 
 Before asking the user to cut content, always run `estimate`:
 ```bash
 python3 "<skill_dir>/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
 ```
-Present the **Two-Stage Baseline** to the user:
+Check `style_diagnostics.style_warnings` in the JSON output and fix any bullet-wall (`bullet_ratio_pct > 8%`) or Orange-vs-Blue-Underline imbalance immediately. Then present the **Two-Stage Baseline** to the user:
 1. **Raw Input Length**: e.g., `1.35 A4 pages (5.4 columns, 425 lines)`.
-2. **Pass-1 Light Condensed Length** (after automatic lossless phrase tightening + Tier-1 symbols `&`, `vs.`, `e.g.`, `->`): e.g., `1.08 A4 pages (4.3 columns, 340 lines)`.
+2. **Pass-1 Light Condensed Length** (after automatic lossless phrase tightening, de-bulleting, and Tier-1 symbols `&`, `vs.`, `e.g.`, `->`): e.g., `1.08 A4 pages (4.3 columns, 340 lines)`.
 3. **Simulated Length After Candidate Level-2 Abbreviations**: e.g., `0.99 A4 pages (3.96 columns, 312 lines)`.
 4. Ask the user to confirm their **Target A4 Page Count** (`1`, `2`, `3`... A4 pages; minimum unit is 1 A4 page).
 
@@ -77,12 +103,12 @@ If the draft is over (or significantly under) the target page budget, collaborat
      ```
 2. **Content Removal Suggestions (Ranked by Exam Yield)**:
    - Suggest specific low-yield blocks (basic intuitive definitions, verbose multi-line numerical walkthroughs, or repeated concepts) and ask the user which ones to cut.
-3. **Orphan-Tail Line Packing**:
-   - Check `orphan_tails_sample` from `estimate` (paragraphs whose last line wraps with only 2–4 stray words) and tighten or merge adjacent bullets with `;`.
+3. **Orphan-Tail & Inline Run-On Line Packing**:
+   - Check `orphan_tails_sample` from `estimate` (paragraphs whose last line wraps with only 2–4 stray words) and pack related sub-items inline (`1. ... 2. ... 3. ...` or `;`).
 4. **Image Layout & Scale Tuning**:
    - Convert standalone images into floating side-wrapped images (`#right-35` or `#left-40`) so text flows beside them, or group related plots on a single line.
 5. **Table ↔ Inline Text Conversion**:
-   - Convert small tables into inline bullets to save vertical border padding when over budget.
+   - Convert multi-item comparisons into compact `TableGrid` tables (`3840 dxa`), or pack small 2-row tables inline when saving vertical lines.
 6. **Under-Budget Expansion**:
    - If the draft is `< 0.85` pages, ask if the user wants to add worked exam problem steps, formula summaries, or enlarge diagrams.
 
@@ -99,4 +125,9 @@ Once the content and length are confirmed:
    ```bash
    python3 "<skill_dir>/scripts/build.py" verify "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>
    ```
-3. Report the final metrics (page count, column count, embedded images, tables, and file link) to the user.
+   - `verify` enforces:
+     - `orange_bound_with_italic: true` (100% of Orange Bold runs are Italic `<w:i/>`)
+     - `orange_selective_vs_blue_underline: true` (Blue Underlined `++...++` is used generously alongside selective Orange Bold-Italic `***...***`)
+     - `bullet_ratio_within_limit: true` (`<= 8%` of body paragraphs use `ListParagraph` bullets)
+     - `fits_page_budget: true` and all OpenXML/image/table geometry checks pass.
+3. Report the final metrics (page count, column count, bullet ratio, embedded images, tables, and clickable `file://` link) to the user.

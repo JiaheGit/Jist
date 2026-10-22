@@ -21,6 +21,7 @@ import re
 import shutil
 import struct
 import sys
+import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -221,11 +222,12 @@ def format_run_to_md(text: str, color: str, bold: bool, italic: bool, underline:
             return f"{lead}[blue-b:{core}]{trail}"
         return f"{lead}{core}{trail}"
     elif color == COLOR_ORANGE:
+        core_clean = core.strip("*") or core
         if bold and italic:
-            return f"{lead}***{core}***{trail}"
+            return f"{lead}***{core_clean}***{trail}"
         if bold:
-            return f"{lead}**{core}**{trail}"
-        return f"{lead}[orange:{core}]{trail}"
+            return f"{lead}**{core_clean}**{trail}"
+        return f"{lead}[orange:{core_clean}]{trail}"
     else:
         if underline:
             return f"{lead}++{core}++{trail}"
@@ -242,8 +244,9 @@ def merge_adjacent_markers(md_line: str) -> str:
         (r"\[orange:([^\]]+)\]\[orange:([^\]]+)\]", r"[orange:\1\2]"),
         (r"\[orange:([^\]]+)\]\s+\[orange:([^\]]+)\]", r"[orange:\1 \2]"),
         (r"\*\*\*((?:(?!\*\*\*).)+)\*\*\*\*\*\*((?:(?!\*\*\*).)+)\*\*\*", r"***\1\2***"),
-        (r"\*\*((?:(?!\*\*).)+)\*\*\*\*((?:(?!\*\*).)+)\*\*", r"**\1\2**"),
-        (r"\*\*((?:(?!\*\*).)+)\*\*\s+\*\*((?:(?!\*\*).)+)\*\*", r"**\1 \2**"),
+        (r"\*\*\*((?:(?!\*\*\*).)+)\*\*\*\s+\*\*\*((?:(?!\*\*\*).)+)\*\*\*", r"***\1 \2***"),
+        (r"(?<!\*)\*\*((?:(?!\*\*).)+)\*\*\*\*((?:(?!\*\*).)+)\*\*(?!\*)", r"**\1\2**"),
+        (r"(?<!\*)\*\*((?:(?!\*\*).)+)\*\*\s+\*\*((?:(?!\*\*).)+)\*\*(?!\*)", r"**\1 \2**"),
         (r"\+\+((?:(?!\+\+).)+)\+\+\+\+((?:(?!\+\+).)+)\+\+", r"++\1\2++"),
         (r"\+\+((?:(?!\+\+).)+)\+\+\s+\+\+((?:(?!\+\+).)+)\+\+", r"++\1 \2++"),
         (r"__((?:(?!__).)+)____((?:(?!__).)+)__", r"__\1\2__"),
@@ -690,10 +693,124 @@ def split_md_images_and_text(line: str):
     return imgs, clean_text
 
 
+def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) -> tuple:
+    """
+    Enforce the MGT4270 sample style rules on draft.md:
+    1. Fix naive colon-split cardinality/ratio highlights (e.g. **1**:N -> 1:N, **M**:N -> M:N).
+    2. Normalize any **...** Orange Bold markers to ***...*** Orange Bold-Italic (binding Orange with Italic).
+    3. Compact standalone trivial code/SQL delimiter lines (BEGIN, END;, END IF;, AS $$, ), );) onto adjacent lines.
+    4. If '- ' bullet lines exceed max_bullet_ratio (8% of body lines; sample is 1.9%), strip '- ' into flush-left paragraphs.
+    """
+    raw_lines = md_text.splitlines()
+    body_indices = []
+    bullet_indices = []
+
+    for i, line in enumerate(raw_lines):
+        s = line.strip()
+        if not s or s.startswith("<!--") or s.startswith("|") or s.startswith("#"):
+            continue
+        body_indices.append(i)
+        _, txt = split_md_images_and_text(line)
+        if txt.startswith("- "):
+            bullet_indices.append(i)
+
+    strip_all_bullets = (
+        len(body_indices) >= 10
+        and (len(bullet_indices) / float(len(body_indices))) > max_bullet_ratio
+    )
+
+    cleaned_lines = []
+    style_fixes = 0
+    for i, line in enumerate(raw_lines):
+        s = line.strip()
+        if s.startswith("<!--") or s.startswith("| ---"):
+            cleaned_lines.append(line)
+            continue
+        imgs, txt = split_md_images_and_text(line)
+        orig_txt = txt
+
+        # 1. Fix broken cardinality/ratio highlights like **1**:N, ***1***:N, **M**:N, **1**:1
+        txt = re.sub(r"\*{2,3}([1MNmn])\*{2,3}:([1MNmn])\b", r"\1:\2", txt)
+        # Clean stray inner asterisks/underscores inside ***...*** or **...** (e.g. **_TG_OP_** -> ***TG_OP***)
+        txt = re.sub(r"\*{2,3}[_*]+((?:(?!\*\*).)+?)[_*]+\*{2,3}", r"***\1***", txt)
+        # 2. Bind all 2-asterisk **...** Orange Bold to 3-asterisk ***...*** Orange Bold-Italic (protecting ++**...**++ and existing ***...***)
+        txt = re.sub(r"(?<!\*)(?<!\+)\*\*((?:(?!\*\*).)+)\*\*(?!\*)(?!\+)", r"***\1***", txt)
+        txt = re.sub(r"\*{4,}", "***", txt)
+
+        # 3. Strip bullet wall if bullet ratio exceeds 8%
+        if strip_all_bullets and txt.startswith("- "):
+            txt = txt[2:].lstrip()
+
+        if txt != orig_txt:
+            style_fixes += 1
+
+        if imgs:
+            cleaned_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
+        else:
+            cleaned_lines.append(txt)
+
+    # 4. Compact standalone trivial SQL/code delimiter lines onto the previous line
+    trivial_code_tokens = {
+        "BEGIN", "END;", "END IF;", "AS $$", "$$ LANGUAGE plpgsql;",
+        "COMMIT;", ")", ");", "};", "}"
+    }
+    packed_lines = []
+    for line in cleaned_lines:
+        s = line.strip()
+        if s in trivial_code_tokens and packed_lines and not packed_lines[-1].strip().startswith("#") and not packed_lines[-1].strip().startswith("|"):
+            packed_lines[-1] = f"{packed_lines[-1].rstrip()} {s}"
+            style_fixes += 1
+        else:
+            packed_lines.append(line)
+
+    # 5. If Orange Bold-Italic (***...***) is overused relative to Blue Underlined (++...++),
+    # demote code/SQL literals, math bounds, numbered step labels, and consecutive sub-items to ++...++
+    joined_now = "\n".join(packed_lines)
+    orange_cnt = len(re.findall(r"\*\*\*(?:(?!\*\*\*).)+\*\*\*", joined_now))
+    blue_u_cnt = len(re.findall(r"\+\+(?:(?!\+\+).)+\+\+", joined_now))
+    if orange_cnt > 10 and blue_u_cnt < max(5, int(orange_cnt * 0.4)):
+        consec_orange_lead = 0
+        rebalanced_lines = []
+        for line in packed_lines:
+            s = line.strip()
+            if not s or s.startswith("#") or s.startswith("|") or s.startswith("<!--"):
+                consec_orange_lead = 0
+                rebalanced_lines.append(line)
+                continue
+            imgs, txt = split_md_images_and_text(line)
+            orig_t = txt
+            # Convert quoted code/SQL clauses like ***'COUNT(*)'*** or ***'INNER JOIN'*** to ++...++
+            txt = re.sub(r"\*\*\*('[^']+'|`[^`]+`)\*\*\*", r"++\1++", txt)
+            # Convert math/bound expressions like ***min = 0***, ***max = 1*** to ++...++
+            txt = re.sub(r"\*\*\*((?:min|max)\s*[=<>≥≤][^✨*]+?)\*\*\*", r"++\1++", txt)
+            # Convert numbered step prefixes like 1. ***Single RHS***: to 1. ++Single RHS++:
+            txt = re.sub(r"^(\d+\.\s+)\*\*\*((?:(?!\*\*\*).)+)\*\*\*", r"\1++\2++", txt)
+
+            # Track consecutive lines starting with ***Term***: under the same heading
+            m_lead = re.match(r"^\*\*\*((?:(?!\*\*\*).)+)\*\*\*(:.*)$", txt)
+            if m_lead:
+                consec_orange_lead += 1
+                if consec_orange_lead >= 2:
+                    txt = f"++{m_lead.group(1)}++{m_lead.group(2)}"
+            else:
+                consec_orange_lead = 0
+
+            if txt != orig_t:
+                style_fixes += 1
+            if imgs:
+                rebalanced_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
+            else:
+                rebalanced_lines.append(txt)
+        packed_lines = rebalanced_lines
+
+    return "\n".join(packed_lines) + "\n", style_fixes
+
+
 def apply_pass1_light_condense(md_text: str) -> tuple:
-    """Apply lossless Tier-1 phrase tightening without losing any concept."""
+    """Apply lossless Tier-1 phrase tightening and style normalization without losing any concept."""
+    md_text, style_fixes = normalize_style_and_bullets(md_text)
     out_lines = []
-    changes = 0
+    changes = style_fixes
     for line in md_text.splitlines():
         if line.strip().startswith("<!--") or line.strip().startswith("| ---"):
             out_lines.append(line)
@@ -1004,6 +1121,40 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     target_lines = target_pages * lines_per_page
     delta_lines = total_lines - target_lines
 
+    # Style & hierarchy diagnostics (referencing 2025fall MGT4270 final CP.docx baseline)
+    body_para_count = 0
+    bullet_line_count = 0
+    for rl in raw_lines:
+        s = rl.strip()
+        if not s or s.startswith("<!--") or s.startswith("|") or s.startswith("#"):
+            continue
+        body_para_count += 1
+        _, clean_t = split_md_images_and_text(rl)
+        if clean_t.startswith("- "):
+            bullet_line_count += 1
+
+    bullet_ratio_pct = round(100.0 * bullet_line_count / max(1, body_para_count), 1)
+    orange_spans_count = len(re.findall(r"\*\*\*(?:(?!\*\*\*).)+\*\*\*|(?<!\+)\*\*(?:(?!\*\*).)+\*\*(?!\+)", md_text))
+    blue_u_spans_count = len(re.findall(r"\+\+(?:(?!\+\+).)+\+\+", md_text))
+
+    style_warnings = []
+    if bullet_ratio_pct > 8.0:
+        style_warnings.append(
+            f"Bullet wall detected ({bullet_line_count}/{body_para_count} = {bullet_ratio_pct}% > 8.0% max; MGT4270 sample is 1.9%). "
+            "Convert '- ' lists into flush-left paragraphs, inline '1. ... 2. ...' / ';' run-on packing, or TableGrid tables."
+        )
+    if blue_u_spans_count < 5:
+        style_warnings.append(
+            f"Low Blue Underlined (++...++) usage ({blue_u_spans_count} spans; MGT4270 sample has 79). "
+            "Use ++...++ for core exam takeaways and sub-item terms under an Orange cue."
+        )
+    if orange_spans_count > max(15, int(blue_u_spans_count * 1.5)):
+        style_warnings.append(
+            f"Orange Bold-Italic (***...***) overused ({orange_spans_count} orange vs {blue_u_spans_count} blue-underline spans). "
+            "Reserve Orange Bold-Italic ONLY for interesting small definitions/named mini-concepts or compact aspect cues (e.g. ***Definition***:), "
+            "and use ++Blue Underlined++ or plain black for sub-items."
+        )
+
     return {
         "language": resolved_lang,
         "preset_name": preset["name"],
@@ -1020,6 +1171,14 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         "total_tables": total_tables,
         "orphan_tail_count": len(orphan_tails),
         "orphan_tails_sample": orphan_tails[:8],
+        "style_diagnostics": {
+            "body_paragraphs": body_para_count,
+            "bullet_lines": bullet_line_count,
+            "bullet_ratio_pct": bullet_ratio_pct,
+            "orange_bold_italic_spans": orange_spans_count,
+            "blue_underline_spans": blue_u_spans_count,
+            "style_warnings": style_warnings,
+        },
         "sections": [
             {"title": s["title"], "lines": round(s["lines"], 1), "images": s["images"], "tables": s["tables"]}
             for s in sections
@@ -1199,9 +1358,11 @@ def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COL
         elif part.startswith("[orange:") and part.endswith("]"):
             p_el.append(make_text_run(part[8:-1], preset, COLOR_ORANGE, bold=False))
         elif part.startswith("***") and part.endswith("***"):
-            p_el.append(make_text_run(part[3:-3], preset, COLOR_ORANGE, bold=True, italic=True))
+            core_orange = part[3:-3].strip("*_")
+            p_el.append(make_text_run(core_orange, preset, COLOR_ORANGE, bold=True, italic=True))
         elif part.startswith("**") and part.endswith("**"):
-            p_el.append(make_text_run(part[2:-2], preset, COLOR_ORANGE, bold=True))
+            core_orange = part[2:-2].strip("*_")
+            p_el.append(make_text_run(core_orange, preset, COLOR_ORANGE, bold=True, italic=True))
         elif part.startswith("__") and part.endswith("__"):
             p_el.append(make_text_run(part[2:-2], preset, COLOR_BLACK, bold=True))
         elif part.startswith("~") and part.endswith("~"):
@@ -1334,6 +1495,7 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
 def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_docx_path: Path, lang: str = "auto", target_pages: int = 1) -> dict:
     """Compile draft.md + assets/ into a 4-column A4 Landscape .docx file."""
     md_text = draft_path.read_text(encoding="utf-8")
+    md_text, _ = normalize_style_and_bullets(md_text)
     resolved_lang = detect_language(md_text, lang)
     preset = PRESETS[resolved_lang]
     assets_base = draft_path.parent
@@ -1509,6 +1671,36 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     )
     underlines_count = len(body.findall(".//w:u", NS))
 
+    # Check bullet paragraph ratio (MGT4270 sample is 3/160 = 1.9%; max allowed is 8.0%)
+    body_paras = [p for p in body.findall("w:p", NS) if "".join(t.text or "" for t in p.findall(".//w:t", NS)).strip()]
+    bullet_paras = 0
+    for p in body_paras:
+        pPr = p.find("w:pPr", NS)
+        if pPr is not None:
+            pStyle_el = pPr.find("w:pStyle", NS)
+            pStyle_val = pStyle_el.attrib.get(f"{{{NS['w']}}}val", "") if pStyle_el is not None else ""
+            if pPr.find("w:numPr", NS) is not None or pStyle_val == "ListParagraph":
+                bullet_paras += 1
+    bullet_ratio = bullet_paras / float(max(1, len(body_paras)))
+
+    # Check that all Orange (#E97132) Bold runs are bound with Italics (<w:i/>), matching MGT4270 100%
+    orange_bold_italic_runs = 0
+    orange_bold_non_italic_runs = 0
+    for r in body.findall(".//w:r", NS):
+        rPr = r.find("w:rPr", NS)
+        if rPr is None:
+            continue
+        r_txt = "".join(t.text or "" for t in r.findall("w:t", NS)).strip()
+        if not r_txt:
+            continue
+        c_el = rPr.find("w:color", NS)
+        c_val = c_el.attrib.get(f"{{{NS['w']}}}val", "") if c_el is not None else ""
+        if c_val == COLOR_ORANGE and rPr.find("w:b", NS) is not None:
+            if rPr.find("w:i", NS) is not None:
+                orange_bold_italic_runs += 1
+            else:
+                orange_bold_non_italic_runs += 1
+
     # Verify all drawing r:embed references resolve to valid media files
     all_blips_resolve = True
     for blip in body.findall(".//a:blip", NS):
@@ -1537,8 +1729,8 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         if gcols and abs(sum(gcols) - TABLE_TOTAL_W_DXA) > 20:
             table_widths_ok = False
 
-    # Extract temporary markdown to run physics line-fit model
-    tmp_dir = docx_path.parent / ".verify_tmp"
+    # Extract temporary markdown in system temp dir to run physics line-fit model without touching input folder
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_verify_"))
     extract_docx_to_draft(docx_path, tmp_dir)
     est = estimate_markdown_lines((tmp_dir / "draft.md").read_text(encoding="utf-8"), tmp_dir, "auto", expected_pages)
     shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -1549,7 +1741,10 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "is_a4_landscape": orient == "landscape",
         "is_4_columns": col_num == 4,
         "has_3_color_hierarchy": {COLOR_BLACK, COLOR_BLUE, COLOR_ORANGE}.issubset(colors_used),
-        "has_underlined_emphasis": underlines_count > 0,
+        "orange_bound_with_italic": (orange_bold_non_italic_runs == 0) and (orange_bold_italic_runs > 0),
+        "orange_selective_vs_blue_underline": underlines_count >= max(5, int((orange_bold_italic_runs + orange_bold_non_italic_runs) * 0.4)),
+        "bullet_ratio_within_limit": bullet_ratio <= 0.08,
+        "has_underlined_emphasis": underlines_count >= 5,
         "no_oversized_images": oversized_images == 0,
         "table_widths_fit_column": table_widths_ok,
         "fits_page_budget": est["estimated_pages"] <= expected_pages + 0.03,
@@ -1565,6 +1760,11 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
             "media_files_count": len(media_files),
             "drawing_nodes_count": len(drawings),
             "tables_count": len(tables),
+            "body_paragraphs_count": len(body_paras),
+            "bullet_paragraphs_count": bullet_paras,
+            "bullet_ratio_pct": round(bullet_ratio * 100.0, 1),
+            "orange_bold_italic_runs": orange_bold_italic_runs,
+            "orange_bold_non_italic_runs": orange_bold_non_italic_runs,
             "underlines_count": underlines_count,
             "total_rendered_chars": len(full_rendered_text),
             "colors_used": sorted(list(colors_used)),
