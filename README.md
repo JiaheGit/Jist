@@ -16,7 +16,7 @@ A cross-agent skill package for **Claude Code**, **Antigravity**, and **Codex** 
   - `cheatsheet-condense` (Interactive 6-lever condensing & Level-2 abbreviation co-editor)
   - `cheatsheet-build` (OpenXML `.docx` compiler & verifier)
 
-- **Real Page-Fit Check**: on macOS with Microsoft Word, `verify` (or `render`) lays the sheet out in Word and reports the real page count, where the last line ends (`filled_pages`) and spare/overflow lines. Elsewhere it falls back to a line model (about ±0.025 pages).
+- **Real Page-Fit Check (opt-in)**: on macOS with Microsoft Word, `verify --render` (or `render`) lays the sheet out in a hidden background Word, without file-access prompts, and reports the real page count, where the last line ends (`filled_pages`) and spare/overflow lines. Elsewhere it falls back to a line model (about ±0.025 pages).
 
 ## Tests
 ```bash

@@ -2214,11 +2214,22 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
 # ============================================================================
 
 WORD_APP_PATH = Path("/Applications/Microsoft Word.app")
+# Word is sandboxed: opening a file outside its own container makes it ask the user to "Grant File Access".
+# Files inside the container's tmp folder open silently.
+WORD_SANDBOX_TMP = Path.home() / "Library" / "Containers" / "com.microsoft.Word" / "Data" / "tmp"
+
+
+def _word_is_running() -> bool:
+    import subprocess
+    out = subprocess.run(["osascript", "-e", 'application "Microsoft Word" is running'],
+                         capture_output=True, text=True, timeout=30)
+    return out.stdout.strip() == "true"
 
 _WORD_MEASURE_SCRIPT = """
 on run argv
     set docPath to item 1 of argv
-    set wasRunning to application "Microsoft Word" is running
+    -- "1" when the caller started Word hidden for this measurement and wants it closed afterwards
+    set quitAfter to (item 2 of argv) is "1"
     set d to missing value
     with timeout of 300 seconds
         tell application "Microsoft Word"
@@ -2246,13 +2257,13 @@ on run argv
                 set v to get range information r information type vertical position relative to page
                 set n to compute statistics d statistic statistic pages
                 close d saving no
-                if not wasRunning then quit saving no
+                if quitAfter then quit saving no
             on error errMsg
                 -- Never leave the temp document (or a Word we started) open after a failure
                 try
                     if d is not missing value then close d saving no
                 end try
-                if not wasRunning then quit saving no
+                if quitAfter then quit saving no
                 error errMsg
             end try
         end tell
@@ -2273,20 +2284,36 @@ def render_page_fit(docx_path: Path, target_pages: int = 1) -> dict:
         return {"renderer": None, "reason": "Microsoft Word for macOS not available; page fit is a line-model estimate"}
     import subprocess
 
-    # Work on a copy so Word's ~$ lock files never land in the user's folder
-    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_render_"))
+    # Work on a copy inside Word's sandbox (no "Grant File Access" prompt, no ~$ lock files in the user's folder)
+    sandbox_parent = WORD_SANDBOX_TMP if WORD_SANDBOX_TMP.is_dir() else None
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_render_", dir=sandbox_parent))
     try:
         tmp_docx = tmp_dir / "render.docx"
         shutil.copy2(docx_path, tmp_docx)
+        started_here = not _word_is_running()
+        if started_here:
+            # Launch hidden (-j) and in the background (-g) so Word does not take focus
+            subprocess.run(["open", "-g", "-j", "-a", str(WORD_APP_PATH)], capture_output=True, timeout=60)
+            for _ in range(60):
+                if _word_is_running():
+                    break
+                time.sleep(0.5)
         for attempt in range(3):
             proc = subprocess.run(
-                ["osascript", "-e", _WORD_MEASURE_SCRIPT, str(tmp_docx)],
+                ["osascript", "-e", _WORD_MEASURE_SCRIPT, str(tmp_docx), "1" if started_here else "0"],
                 capture_output=True, text=True, timeout=360,
             )
             # -2700/-609 "isn't running": a previous call is still quitting Word; wait and retry
             if proc.returncode == 0 or not any(c in proc.stderr for c in ("-2700", "-609", "-600")):
                 break
             time.sleep(3)
+        if started_here:
+            # Return only once Word has fully quit, so a following call does not mistake the
+            # still-closing instance for one the user had open (and then leave it running)
+            for _ in range(60):
+                if not _word_is_running():
+                    break
+                time.sleep(0.5)
     except subprocess.TimeoutExpired:
         return {"renderer": None, "reason": "Microsoft Word did not respond within 360 s"}
     finally:
@@ -2531,8 +2558,8 @@ def main():
     p_ver.add_argument("--pages", type=int, default=1)
     p_ver.add_argument("--expected-images", type=int, default=None)
     p_ver.add_argument("--expected-tables", type=int, default=None)
-    p_ver.add_argument("--no-render", action="store_true",
-                       help="Skip the Microsoft Word layout check (by default verify measures real page fit in Word when it is installed)")
+    p_ver.add_argument("--render", action="store_true",
+                       help="Also lay the file out in Microsoft Word (macOS) to measure real page fit; opens Word in the background")
 
     # 8. render (Word ground-truth page measurement only)
     p_ren = sub.add_parser("render", help="Measure real page count and fill of a .docx in Microsoft Word (macOS)")
@@ -2586,7 +2613,7 @@ def main():
         res = compile_draft_to_docx(args.draft, args.out_docx, args.template, args.lang, args.pages)
         print(json.dumps(res, indent=2))
     elif args.cmd == "verify":
-        res = verify_docx(args.docx, args.pages, args.expected_images, args.expected_tables, render=not args.no_render)
+        res = verify_docx(args.docx, args.pages, args.expected_images, args.expected_tables, render=args.render)
         print(json.dumps(res, indent=2))
         if not res["all_passed"]:
             sys.exit(1)

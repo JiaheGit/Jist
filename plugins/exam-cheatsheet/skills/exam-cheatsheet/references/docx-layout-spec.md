@@ -36,4 +36,4 @@
 
 ## 6. Page-Fit Measurement
 - `estimate` uses a line model (characters per line, float wrap, table rows); against Word it is accurate to about ±0.025 pages.
-- `verify` (or `render`) opens a copy of the `.docx` in Microsoft Word on macOS and reads the real page count plus the position of the last character, reported as `filled_pages` and `spare_lines_approx`. Word's result decides `fits_page_budget` whenever it is available.
+- `verify --render` (or the `render` command) opens a copy of the `.docx` in Microsoft Word on macOS and reads the real page count plus the position of the last character, reported as `filled_pages` and `spare_lines_approx`. Word starts hidden in the background, opens a copy from its own sandbox folder (no file-access prompt) and quits again if it was not already running. When used, Word's result decides `fits_page_budget`.

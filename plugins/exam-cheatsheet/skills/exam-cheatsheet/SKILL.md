@@ -139,8 +139,8 @@ Unless the user explicitly asked for a non-interactive run, STOP after `estimate
    ```bash
    python3 "<skill_dir>/scripts/build.py" verify "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>
    ```
-   - On macOS with Microsoft Word installed, `verify` lays the file out in Word and measures the real result (`page_fit_source: "microsoft_word_render"`). `render.filled_pages` tells you where the last text ends (e.g. `0.995`), and `render.spare_lines_approx` how many lines are left (negative = overflow). This takes about 10–20 s.
-   - Without Word, page fit comes from the line model, which is accurate to about ±0.025 pages. If `page_fit_source` is `line_model_estimate_uncertain`, tell the user the result is borderline and ask them to check in Word, or trim a few lines.
+   - **Real page check (opt-in, macOS + Microsoft Word):** `verify ... --render` measures the real layout in Word (`page_fit_source: "microsoft_word_render"`). Word starts hidden in the background, opens a copy from its own sandbox folder (no file-access prompt) and quits again if it was not already running; it takes about 5 s. `render.filled_pages` shows where the last text ends (e.g. `0.995`) and `render.spare_lines_approx` how many lines are left (negative = overflow). Offer it when the result is borderline; do not run it without the user's agreement.
+   - Without `--render`, page fit comes from the line model, which is accurate to about ±0.025 pages. If `page_fit_source` is `line_model_estimate_uncertain`, tell the user the result is borderline and ask them to check in Word, or trim a few lines.
    - `all_passed` covers structural checks only: valid OpenXML, landscape, 4 columns, image/table bounds, page fit. Style heuristics are in `style_warnings`; pass them on as suggestions, not failures.
    - If the sheet overflows, go back to Phase 3 with the measured overflow (`spare_lines_approx`) and ask what to trim.
 3. Report pages, last-column fill, images, tables, any style warnings, and a clickable `file://` link.

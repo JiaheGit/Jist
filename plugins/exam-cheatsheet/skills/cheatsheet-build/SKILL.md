@@ -22,7 +22,7 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
    ```bash
    python3 "<skills_root>/exam-cheatsheet/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
    ```
-   - On macOS with Microsoft Word, `verify` lays the file out in Word (`page_fit_source: "microsoft_word_render"`, ~10–20 s) and reports `render.filled_pages` / `render.spare_lines_approx`. If it overflows, return to `cheatsheet-condense` with the measured overflow. Use `--no-render` to skip.
+   - Real page check (macOS + Microsoft Word only, opt-in): add `--render` when the line-model result is borderline (`line_model_estimate_uncertain`) and the user agrees. Word starts hidden in the background, opens a copy from its own sandbox folder (no file-access prompt) and quits again if it was not already running. It reports `render.filled_pages` / `render.spare_lines_approx`; on overflow, return to `cheatsheet-condense` with the measured overflow.
    - Without Word, a `page_fit_source` of `line_model_estimate_uncertain` means the result is within the model's ±0.025-page error; tell the user to check in Word or trim a few lines.
 3. **Deliver**:
    - Confirm that `all_passed` is `true` (structural checks). Report any `style_warnings` to the user as suggestions, not failures:
