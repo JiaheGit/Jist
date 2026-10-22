@@ -16,5 +16,14 @@ A cross-agent skill package for **Claude Code**, **Antigravity**, and **Codex** 
   - `cheatsheet-condense` (Interactive 6-lever condensing & Level-2 abbreviation co-editor)
   - `cheatsheet-build` (OpenXML `.docx` compiler & verifier)
 
+- **Real Page-Fit Check**: on macOS with Microsoft Word, `verify` (or `render`) lays the sheet out in Word and reports the real page count, where the last line ends (`filled_pages`) and spare/overflow lines. Elsewhere it falls back to a line model (about ±0.025 pages).
+
+## Tests
+```bash
+python3 tests/run_all_tests.py                            # generic suite runs anywhere
+CHEATSHEET_TEST_RENDER=1 python3 tests/run_all_tests.py   # + line model vs Word calibration (macOS + Word)
+```
+Situations 1–5 use private course material that is not in the repository and are reported as SKIPPED when it is absent; Situation 6 is self-contained.
+
 ## Installation Across Agents
 - **Antigravity / Codex / Claude Code**: Copy or symlink `plugins/exam-cheatsheet/skills/*` into your local skills directory (`~/.gemini/config/skills/`, `~/.codex/skills/`, or `.claude/skills/`).

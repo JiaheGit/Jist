@@ -27,7 +27,7 @@ Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`
    ```
 3. **Report to User & STOP FOR CONFIRMATION**:
    - **Raw Length** (pages, columns, lines, status) vs. **Pass-1 Light Condensed Length** (after automatic lossless phrase tightening and de-bulleting).
-   - **Fit Status Calibration**:
+   - **Fit Status Calibration** (line model, accurate to about ±0.025 pages; the final `verify` measures real Word layout when available):
      - `FIT`: `<= 0.988 * target_pages` (`<= 310.5 lines` for 1 EN page) — safe against Word column-break push-downs.
      - `TIGHT_FIT`: `0.988 * target_pages < pages <= target_pages` (`310.6–314.2 lines`) — borderline in Word; recommend trimming 4–8 lines.
      - `OVERFLOW`: `> target_pages` (`> 314.2 lines`).

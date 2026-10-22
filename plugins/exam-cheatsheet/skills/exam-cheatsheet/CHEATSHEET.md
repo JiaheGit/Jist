@@ -1,6 +1,6 @@
 # CHEATSHEET.md — Design System & Markdown Grammar Reference
 
-This document defines the exact OpenXML design tokens for the 4-column A4 Landscape cheat sheet reference sheet (`2025fall MGT4270 final CP.docx`) and the Markdown syntax used in `draft.md`.
+This document defines the OpenXML design tokens of the 4-column A4 Landscape cheat sheet and the Markdown grammar used in `draft.md`. Examples come from several subjects; they illustrate syntax only.
 
 ---
 
@@ -30,65 +30,59 @@ This document defines the exact OpenXML design tokens for the 4-column A4 Landsc
 | **Safe `FIT` Threshold (`<= 0.988p`)** | **`<= 310.5 lines`** (`<= 0.988 pages`) | **`<= 362.2 lines`** (`<= 0.988 pages`) |
 | **`TIGHT_FIT` Zone (`0.988–1.000p`)** | `310.6 – 314.2 lines` (trim 4–8 lines for safety) | `362.3 – 366.6 lines` (trim 5–10 lines for safety) |
 
+The line model is accurate to about ±0.025 pages against real Word layout; `verify` measures the real layout in Microsoft Word when it is available.
+
 ---
 
-## 3. 3-Color Visual Hierarchy & Markdown Syntax in `draft.md`
+## 3. Visual Hierarchy & Markdown Syntax in `draft.md`
 
-| Visual Role | Word OpenXML Styling | Markdown Syntax in `draft.md` | Authentic Sample Example (`MGT4270`) |
+| Visual Role | Word Styling | Markdown in `draft.md` | Example |
 | :--- | :--- | :--- | :--- |
-| **1. Module / Week Title** | Black `#000000` Bold (`<w:b/>`) | `# Module Title` (or `__bold black__`) | `# Inventory (Driver 1, Week 2)` |
-| **2. Concept Header (Standalone)** | Blue `#215E99` Bold (`<w:b/>`) | `## Concept Header` | `## Three Fundamental Questions of Inventory Management` |
-| **3. Concept Header (Inline)** | Blue `#215E99` Bold + Black Body | `## Header:: Body text` or `[blue-b:Header]` | `## SC Definition: ::System of organizations, people...` |
-| **4. Small Definition / Aspect Cue** | **Orange `#E97132` Bold + Italic** (`<w:b/><w:i/>`) | `***Term***: Body` (or `**Term**`) | `***5Rs of SCM*** Right Product; cost; time; condition; quantity`<br>`***Intermodal Transportation***: The use of ++two or more modes++...`<br>`***Definition***: regional integration of 9 mainland cities...` |
-| **5. Sub-Item Term / Exam Takeaway** | **Blue `#215E99` Underlined** (`<w:u w:val="single"/>`) | `++term or takeaway++` (or `++**Model**++`) | `1. ++Carrying Cost++: ... 2. ++Order/Setup Cost++: ...`<br>`align with ++company's competitive strategy++`<br>`With uncertainty – ++**News vendor model**++` |
-| **6. Subscript / Superscript** | `w:vertAlign="subscript"` / `"superscript"` | `~sub~` / `^sup^` (no spaces inside) | `F~n~: shipping rate; S^2^: variance` |
-| **7. Literal text** | Plain run, no styling | `` `code span` `` or backslash escape `\+ \* \_ \~ \^` | `` `__init__` ``, `` `SELECT **` `` |
+| **1. Module / week title** | Black bold | `# Title` | `# Week 4: Hypothesis Testing` |
+| **2. Concept header** | Blue `#215E99` bold | `## Header` (`###`+ renders the same) | `## Normal Forms` |
+| **3. Inline concept header** | Blue bold lead + black body | `## Lead:: body` or `[blue-b:Lead]` | `## Mitosis:: one division, 2 identical diploid cells` |
+| **4. Named mini-concept / aspect cue** | Orange `#E97132` bold + italic | `***Term***` (`**Term**` renders the same) | `***ACID***: ++Atomicity++, ++Consistency++, ++Isolation++, ++Durability++` |
+| **5. Sub-item / exam takeaway** | Blue underline | `++text++`; `++**Model**++` = bold + underline | `the ++p-value++ is P(data this extreme ∣ H~0~)` |
+| **6. Black bold phrase** | Black bold | `__Bold Phrase__`, or `[b:text]` for identifier-like text | `__Exam tip__: show units` |
+| **7. Subscript / superscript** | `vertAlign` | `~sub~` / `^sup^` (no spaces inside) | `H~2~O`, `x^2^`, `σ^2^` |
+| **8. Literal text** | Plain | `` `code span` `` or `\+ \* \_ \~ \^` | `` `SELECT * FROM t` ``, `\~5%` |
 
-**Parsing notes:** blank lines are ignored (they never become empty Word lines); `###`+ headings render like `##`; a marker that directly follows a letter or digit is literal, so `C++`, `2**10` and `x~1` need no escaping, but snake_case like `__init__` must go in backticks.
-
----
-
-## 4. Strict Style Rules from the Reference Sample (`2025fall MGT4270 final CP.docx`)
-
-### Rule A: NO Bullet Walls (`<= 8%` Bullets; `98%` Flush-Left / Inline Packed / Tables)
-In the reference sample (`2025fall MGT4270 final CP.docx`), only **3 out of 160 body paragraphs (`1.9%`)** use Word bullet points (`- ` / `ListParagraph`). **98.1%** of paragraphs are flush-left with zero left indentation.
-- **Why**: Word bullets (`ListParagraph`) indent lines by `144 dxa` and force every short item onto a separate line, wasting vertical space and creating a monotonous "bullet wall".
-- **What to use instead of `- ` bullet lists**:
-  1. **Inline Run-On Packing (multiple items or aspects in 1 paragraph)**:
-     - Pack 2–4 related items or aspects into a single paragraph separated by `1. ... 2. ... 3. ...` or `;`:
-     - *Sample*: `***Why Hold Inventory***? 1. ++Lead time++ 2. ++economies of scale++ (purchasing, production, transportation). 3. ++uncertainty buffers++ (against demand, supply, price, production, and transportation variability).`
-     - *Sample*: `***Definition***: Transportation is the ++physical link++ connecting the firm to its suppliers and customers. ***Importance***: Transportation is a ++large component++ of total physical distribution costs. ***Trade-off***: Faster transport increases responsiveness but usually increases cost.`
-  2. **Flush-Left Unbulleted Paragraphs**:
-     - When items need separate lines, write them flush-left with **no `- ` prefix**.
-  3. **Compact `TableGrid` Tables (`3840 dxa` width)**:
-     - Whenever comparing 3+ items with parallel attributes (e.g., `6 drivers`, `Product Assortment Strategies`, `Transportation Modes`, `Single vs Multiple Vendor`, `Kraljic Model`), use a compact Markdown table instead of bullets.
-
-### Rule B: Orange (`#E97132`) is ALWAYS Bound with Italics (`***...***`) and Used Selectively
-1. **Always Bound with Italics**: Every Orange highlight in the reference sample is **Bold + Italic** (`<w:b/>` + `<w:i/>` + `<w:color w:val="E97132"/>`). Both `***...***` and `**...**` compile to Orange Bold-Italic (`bold=True, italic=True`), and `verify` rejects any document containing non-italic Orange Bold runs.
-2. **Use ONLY for Interesting Small Definitions or Compact Aspect Cues**:
-   - **Interesting small definitions / named mini-concepts**: `***5Rs of SCM***`, `***Critical Ratio (CR)***`, `***Intermodal Transportation***`, `***Cross-Docking***`, `***3PL (Third-Party Logistics):***`, `***Baltic Dry Index (BDI):***`, `***China’s 30-60 Goal***`, `***“Soft 3 Dollars” Concept***`.
-   - **Compact aspect cues on a concept**: `***Definition***:`, `***Goals***:`, `***Scale***:`, `***Advantages***:`, `***Why Hold Inventory***?`, `***The Key Trade-off***:`, `***Importance***:`, `***Trade-off***:`, `***Scope***:`, `***Role***:`.
-3. **Do NOT Use Orange on Every Sub-Item or Code Keyword**:
-   - When listing sub-items under an Orange cue or Blue header, use **Blue Underlined (`++...++`)** or **Plain Black** for the sub-item names.
-
-### Rule C: Compact Code & SQL Blocks
-- Never place trivial SQL/code delimiters (`BEGIN`, `END;`, `END IF;`, `AS $$`, `$$ LANGUAGE plpgsql;`, `COMMIT;`, `)`, `);`) on their own standalone vertical lines. Pack short code examples onto 1–3 dense flush-left lines.
+**Parsing rules**
+- Blank lines are ignored; they never become empty Word lines.
+- A marker that directly follows a letter or digit is literal: `C++`, `2**10`, `x~1`, `my__var` need no escaping.
+- `~` / `^` pairs with whitespace inside are literal: `~5 to ~10 units` stays as typed.
+- Lowercase identifiers in double underscores (`__init__`, `__name__`) are literal; use `[b:...]` if you really want such text in black bold.
+- Tables: `| a | b |` rows with a `| --- |` separator; write `\|` for a literal pipe in a cell. `<!-- table-cols: 1100,2740 -->` above a table sets column widths (they must sum to 3840).
 
 ---
 
-## 5. Image Layout Modes & Anti-Gap Geometry in `draft.md`
+## 4. Style Rules
 
-Place image tags at the beginning of the paragraph they belong to:
+### Rule A: No bullet walls (≤ 8% bullets)
+- Word bullets indent by `144 dxa` and give every short item its own line. Prefer:
+  1. **Inline run-on packing**: `***Assumptions***: 1. ++independence++ 2. ++normality++ (n ≥ 30 via CLT) 3. ++equal variance++.`
+  2. **Flush-left lines** without `- ` when items need separate lines.
+  3. **Compact tables** for 3+ items with parallel attributes.
 
-1. **Semantic Floating Tight-Wrap (`#right-<pct>` or `#left-<pct>`)**:
-   - Example: `![](assets/image7.png#right-25) Shenzhen: deep water`
-   - Generates `<wp:anchor>` with `<wp:wrapTight wrapText="bothSides"/>`, `behindDoc="1"`, `relativeFrom="column"`, `relativeFrom="paragraph"`, and compact `distL/distR="57150"`.
-   - **Anti-Pinch Rule**: Keep consecutive side floats on the **same side** (`#right-35`) or place 2 small related charts on the same paragraph (`![](assets/a.png#right-30) ![](assets/b.png#right-35) Paragraph text`). `build.py` automatically aligns overlapping consecutive shorthand floats to the same side, staggers `offV`, caps square/portrait float height (`cy <= 580,000 EMU`), and clamps floats above `<w:tbl>` tables so Word never leaves white gaps.
-2. **Full-Column Diagram (`#full` or `#w100`)**:
-   - Example: `![](assets/image9.png#full) ***The Kraljic Portfolio Purchasing Model (Risk vs. Profit Impact)***`
-   - Scales image width to `2,444,750 EMU` (`6.8 cm`, 100% of column width), caps height at `876,935 EMU` (`9.86 lines`, matching the `MGT4270` sample), and sets `offV = heading_lines * 89535` so the diagram sits cleanly below its heading text.
-3. **Multi-Image Inline Row (`#inline`)**:
-   - Example: `![](assets/img1.png#inline) ![](assets/img2.png#inline)`
-   - Paragraphs containing `<wp:inline>` drawings automatically use `w:lineRule="auto"` so Word never clips inline formula strips to `7pt`, and consecutive standalone narrow `#inline` formulas are automatically paired 2-per-row side-by-side (`48%` width each).
-4. **Exact Proportional Anchor (`#anchor:cx=...,cy=...,relH=...,offH=...,relV=...,offV=...`)**:
-   - Used automatically by `extract-docx` to preserve existing `.docx` multi-image floating groups with 100% geometric fidelity.
+### Rule B: Orange is selective and always italic
+- Orange marks **named mini-concepts** (`***Central Limit Theorem***`, `***Opportunity Cost***`, `***Krebs Cycle***`) and **aspect cues** (`***Definition***:`, `***Trade-off***:`, `***Exam trap***:`).
+- Sub-items under an orange cue use blue underline or plain black. Code keywords and ratios (`SELECT`, `1:N`) are never orange.
+
+### Rule C: Compact code
+- Do not leave trivial delimiters (`BEGIN`, `END;`, `)`, `}`) on their own lines; pack short code onto 1–3 dense lines, inside backticks when it contains `*`, `_` or `+`.
+
+---
+
+## 5. Image Layout Modes
+
+Put image tags at the start of the paragraph they belong to.
+
+1. **Side float `#right-<pct>` / `#left-<pct>`** (12–48% of column width)
+   - `![](assets/boxplot.png#right-30) ***Box plot***: median, IQR, whiskers = 1.5×IQR`
+   - Keep consecutive side floats on the **same side**; two small related images can share one paragraph (`![](a.png#right-30) ![](b.png#right-30) text`). The engine aligns overlapping floats, staggers them vertically, caps their height and keeps them clear of tables.
+2. **Full-column diagram `#full` (or `#w<pct>`)**
+   - `![](assets/er.png#full) ***ER Diagram: Library System***`. The diagram is scaled (never squashed) to at most 9.9 lines high and sits below the heading text.
+3. **Inline picture `#inline` / `#inline-<pct>`**
+   - `![](assets/f1.png#inline) ![](assets/f2.png#inline)`: in-line pictures; consecutive narrow formula strips are paired 2 per row.
+4. **Exact anchor `#anchor:cx=…,cy=…,relH=…,offH=…,relV=…,offV=…`**
+   - Written by `extract-docx` to preserve floating images from an existing `.docx`. Widths beyond one column are clamped.

@@ -5,7 +5,7 @@ description: Sub-skill 2 — Interactive co-editing and condensing assistant for
 
 # Sub-Skill 2: Interactive Cheat Sheet Condenser (`cheatsheet-condense`)
 
-Use this sub-skill to interactively adjust the length and formatting style of `draft.md` with the user so it fits their target A4 page budget (`1`, `2`, `3`+ pages, targeting `FIT <= 0.988 * target_pages`) with maximum information density and matches `2025fall MGT4270 final CP.docx`.
+Use this sub-skill to interactively adjust the length and formatting style of `draft.md` with the user so it fits their target A4 page budget (`1`, `2`, `3`+ pages, targeting `FIT <= 0.988 * target_pages`) with maximum information density, following the style rules in `exam-cheatsheet/SKILL.md`.
 
 > `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `exam-cheatsheet/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
 

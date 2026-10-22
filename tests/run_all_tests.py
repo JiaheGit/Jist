@@ -1,0 +1,858 @@
+#!/usr/bin/env python3
+"""
+run_all_tests.py — Comprehensive Verification Suite for All Input Situations & 4-Model Blind Test Fixes
+
+Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
+- Situation 1: Rough 1-column 12pt Word (.docx) with expanded abbreviations, verbose phrasing,
+               and embedded images scaled to the wider 1-column text width (floating + multi-image groups) -> Reconstruct .docx
+- Situation 2: Expanded text.md (0 image links) + 17 shuffled external PNGs in loose_images/
+               -> Verify zero leaked context when --image-map is omitted (17/17 in unplaced_images_manifest),
+                  then place all 17 images via explicit --image-map, condense, and reconstruct .docx
+- Situation 3: Incomplete/bloated draft + conversational patch (remove low-yield filler,
+               insert Course Cases text + 2 chat images, approve Level-2 abbreviations)
+               -> Reconstruct .docx
+- Situation 4: Style & Bullet Normalization (MGT4270 Sample vs Codex DBA5110 Output)
+- Situation 5: 4-Model Blind Test Feedback & Anti-Gap/Anti-Pinch Layout Verification
+               (Definition-safe Tier-2 abbreviations, cleaned DEFAULT_TIER2_ABBRS,
+                --image-map "insert_after" new-line insertion, and rebuilding Opus & AGY drafts)
+- Situation 6: Generic non-sample inputs (overfitting guard); fully self-contained, runs anywhere.
+
+Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
+the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
+
+Set CHEATSHEET_TEST_RENDER=1 (macOS + Microsoft Word) to also lay the Situation 1/2 rebuilds out in Word
+and check that the line-model estimate stays within 0.05 pages of the real layout.
+"""
+
+import json
+import os
+import re
+import struct
+import zlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+PROJECT_ROOT = TESTS_DIR.parent
+REPO_ROOT = PROJECT_ROOT.parent
+SAMPLE_DOCX = REPO_ROOT / "ZG0002 cheat_sheet sample" / "2025fall MGT4270 final CP.docx"
+DBA5110_DOCX = REPO_ROOT / "ZG0001 reference" / "ZG0002 DBA5110_Exam_Cheat_Sheet.docx"
+BUILD_SCRIPT = PROJECT_ROOT / "plugins" / "exam-cheatsheet" / "skills" / "exam-cheatsheet" / "scripts" / "build.py"
+
+sys.path.insert(0, str(BUILD_SCRIPT.parent))
+import build as engine  # noqa: E402
+
+
+def prepare_work_root() -> Path:
+    """
+    Always use an isolated _suite_output directory (or tempfile.mkdtemp() in sandbox)
+    so user benchmark folders in tests/situation2_text_and_loose_images* are NEVER touched.
+    """
+    # System temp dir: writing/deleting hundreds of files inside a OneDrive-synced folder stalls for minutes
+    return Path(tempfile.mkdtemp(prefix="cheatsheet_test_suite_"))
+
+
+def decondense_markdown(md_text: str) -> str:
+    """
+    Reverse standard domain abbreviations and inject verbose filler phrasing to simulate an
+    un-condensed student review draft (~15-20% longer than the final cheat sheet).
+    """
+    reverse_map = [
+        (r"\bSCM\b", "Supply Chain Management"),
+        (r"\bSCRM\b", "Supply Chain Risk Management"),
+        (r"\bSC\b", "Supply Chain"),
+        (r"\bEOQ\b", "Economic Order Quantity"),
+        (r"\bRM\b", "Revenue Management"),
+        (r"\bDF\b", "Demand Forecasting"),
+        (r"\bLND\b", "Logistics Network Design"),
+        (r"\bGBA\b", "Greater Bay Area"),
+        (r"\bWMA\b", "Weighted Moving Averages"),
+        (r"\bMA\b", "Moving Averages"),
+        (r"\bES\b", "Exponential Smoothing"),
+        (r"\bMAD\b", "Mean Absolute Deviation"),
+        (r"\bMSE\b", "Mean Squared Error"),
+        (r"\bMAPE\b", "Mean Absolute Percent Error"),
+        (r"\bTS\b", "Tracking Signal"),
+        (r"\bCR\b", "Critical Ratio"),
+        (r"\bBDI\b", "Baltic Dry Index"),
+        (r"\bSKU\b", "Stock Keeping Unit"),
+        (r"\bvs\.", "versus"),
+        (r"\bVS\b", "Versus"),
+        (r"\be\.g\.", "for example"),
+        (r"\bE\.g\.", "For example"),
+        (r"\bbecause\b", "due to the fact that"),
+    ]
+
+    out_lines = []
+    for idx, line in enumerate(md_text.splitlines()):
+        if line.strip().startswith("<!--") or line.strip().startswith("| ---"):
+            out_lines.append(line)
+            continue
+        imgs, txt = engine.split_md_images_and_text(line)
+        for pat, full_str in reverse_map:
+            # Do not expand inside an explicit parenthetical definition like "(SCM)" or "(++WMA++)"
+            txt = re.sub(rf"(?<!\()(?<!\+\+){pat}(?!\+\+)(?!\))", full_str, txt)
+
+        # Add verbose academic filler prefixes to every 5th regular body line
+        if txt and not txt.startswith("#") and not txt.startswith("|") and not txt.startswith("-"):
+            if idx % 5 == 1:
+                txt = "It is important to note that " + txt
+            elif idx % 7 == 2:
+                txt = "It should be noted that " + txt
+
+        if imgs:
+            out_lines.append((" ".join(imgs) + " " + txt).strip())
+        else:
+            out_lines.append(txt)
+    return "\n".join(out_lines) + "\n"
+
+
+def create_1col_12pt_rough_docx(expanded_draft_path: Path, rough_docx_path: Path):
+    """
+    Build a 1-column, Portrait, 12pt rough Word .docx where all image dimensions
+    and offsets keep their share of the wider 1-column text width (as in a normal rough Word doc).
+    """
+    raw_md = expanded_draft_path.read_text(encoding="utf-8")
+
+    # Images keep the same share of the (much wider) 1-column text width, as in a real rough doc
+    scale = (engine.PAGE_W_DXA - 2 * engine.MARGIN_DXA) / float(engine.COL_W_DXA)
+
+    def scale_up_match(m):
+        key, val = m.group(1), int(m.group(2))
+        return f"{key}={int(val * scale)}"
+
+    scaled_lines = []
+    for line in raw_md.splitlines():
+        imgs, txt = engine.split_md_images_and_text(line)
+        scaled_imgs = [
+            re.sub(r"(cx|cy|offH|offV)=(-?\d+)", scale_up_match, tag)
+            for tag in imgs
+        ]
+        scaled_lines.append((" ".join(scaled_imgs) + (" " + txt if txt else "")).strip())
+
+    tmp_rough_md = expanded_draft_path.parent / "rough_1col_scaled.md"
+    tmp_rough_md.write_text("\n".join(scaled_lines) + "\n", encoding="utf-8")
+
+    engine.compile_draft_to_docx(tmp_rough_md, rough_docx_path, engine.DEFAULT_TEMPLATE, lang="en", target_pages=2)
+    tmp_rough_md.unlink(missing_ok=True)
+
+    with zipfile.ZipFile(rough_docx_path, "r") as zin:
+        doc_xml = zin.read("word/document.xml")
+        other_items = {
+            item.filename: zin.read(item.filename)
+            for item in zin.infolist()
+            if item.filename != "word/document.xml"
+        }
+
+    root = ET.fromstring(doc_xml)
+    body = root.find("w:body", engine.NS)
+    sectPr = body.find("w:sectPr", engine.NS)
+    cols = sectPr.find("w:cols", engine.NS)
+    if cols is not None:
+        cols.set(f"{{{engine.NS['w']}}}num", "1")
+    for sz_el in root.findall(".//w:sz", engine.NS):
+        sz_el.set(f"{{{engine.NS['w']}}}val", "24")  # 12pt in rough doc
+
+    with zipfile.ZipFile(rough_docx_path, "w", zipfile.ZIP_DEFLATED) as zout:
+        for fname, content in other_items.items():
+            zout.writestr(fname, content)
+        zout.writestr(
+            "word/document.xml",
+            b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(root, encoding="utf-8"),
+        )
+
+
+def get_paragraph_image_positions(docx_path: Path) -> list:
+    """Return list of (paragraph_index, num_drawings_in_paragraph) for paragraphs with images."""
+    with zipfile.ZipFile(docx_path, "r") as z:
+        doc_xml = z.read("word/document.xml")
+    root = ET.fromstring(doc_xml)
+    body = root.find("w:body", engine.NS)
+    positions = []
+    for idx, child in enumerate(body):
+        if child.tag.split("}")[-1] == "p":
+            drawings = child.findall(".//w:drawing", engine.NS)
+            if drawings:
+                positions.append((idx, len(drawings)))
+    return positions
+
+
+def test_situation_1_rough_word(work_root: Path, baseline_dir: Path, sample_img_positions: list) -> dict:
+    """
+    SITUATION 1: Rough 1-Column 12pt Word Doc with Expanded Text & Embedded Images
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 1: Rough 1-Col 12pt Word (.docx) Input -> Reconstruct")
+    print("=" * 72)
+
+    sit1_dir = work_root / "situation1_rough_word"
+    if sit1_dir.exists():
+        shutil.rmtree(sit1_dir, ignore_errors=True)
+    input_dir = sit1_dir / "input"
+    work_dir = sit1_dir / "work"
+    input_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(baseline_dir / "assets", input_dir / "assets", dirs_exist_ok=True)
+
+    orig_md = (baseline_dir / "draft.md").read_text(encoding="utf-8")
+    expanded_md = decondense_markdown(orig_md)
+    expanded_md_path = input_dir / "expanded_draft.md"
+    expanded_md_path.write_text(expanded_md, encoding="utf-8")
+
+    rough_docx = input_dir / "rough_mgt4270_1col_12pt.docx"
+    create_1col_12pt_rough_docx(expanded_md_path, rough_docx)
+
+    ext_res = engine.extract_docx_to_draft(rough_docx, work_dir)
+    work_draft = Path(ext_res["draft_path"])
+
+    est_before = engine.run_two_stage_estimate(work_draft, lang="en", target_pages=1)
+    raw_pages = est_before["raw_estimate"]["estimated_pages"]
+    p1_pages = est_before["pass1_light_condense_estimate"]["estimated_pages"]
+    print(f"  [Estimate] Raw Expanded Length : {raw_pages:.3f} pages ({est_before['raw_estimate']['total_lines']} lines)")
+    print(f"  [Estimate] Pass-1 Tight Length : {p1_pages:.3f} pages ({est_before['pass1_light_condense_estimate']['total_lines']} lines)")
+
+    md_now = work_draft.read_text(encoding="utf-8")
+    md_now, p1_cnt = engine.apply_pass1_light_condense(md_now)
+    md_now, t2_cnt = engine.apply_abbreviations_to_md(md_now, engine.DEFAULT_TIER2_ABBRS)
+    work_draft.write_text(md_now, encoding="utf-8")
+
+    out_docx = sit1_dir / "situation1_reconstructed.docx"
+    engine.compile_draft_to_docx(work_draft, out_docx, engine.DEFAULT_TEMPLATE, lang="en", target_pages=1)
+    ver_res = engine.verify_docx(out_docx, expected_pages=1, expected_images=17, expected_tables=6)
+    recon_img_positions = get_paragraph_image_positions(out_docx)
+
+    positions_match = recon_img_positions == sample_img_positions
+    print(f"  [Condense] Pass-1 phrases tightened: {p1_cnt}, Tier-2 abbrs applied: {t2_cnt}")
+    print(f"  [Verify]   Final Reconstructed Pages: {ver_res['metrics']['estimated_pages']:.3f} pages ({ver_res['metrics']['estimated_lines']} lines)")
+    print(f"  [Verify]   Image Anchor Positions Match Sample 100%: {positions_match}")
+    print(f"  [Verify]   All Structural Checks Passed: {ver_res['all_passed']}")
+
+    return {
+        "situation": "Situation 1: Rough 1-Column 12pt Word (.docx) Input",
+        "passed": ver_res["all_passed"] and positions_match and (raw_pages > 1.0),
+        "raw_expanded_pages": raw_pages,
+        "pass1_pages": p1_pages,
+        "final_reconstructed_pages": ver_res["metrics"]["estimated_pages"],
+        "image_positions_exact_match": positions_match,
+        "verification": ver_res,
+    }
+
+
+def test_situation_2_text_and_loose_images(work_root: Path, baseline_dir: Path, sample_img_positions: list) -> dict:
+    """
+    SITUATION 2: Expanded text.md (0 image links) + 17 Shuffled External Images in loose_images/
+    - Step 1: Verify zero leaked context when --image-map is omitted (placed_images == 0, 17 in manifest)
+    - Step 2: Apply explicit --image-map (generated from vision/manifest mapping) and verify 17/17 placed
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 2: Expanded text.md + 17 Shuffled Loose Images -> Reconstruct")
+    print("=" * 72)
+
+    sit2_dir = work_root / "situation2_text_and_loose_images_suite"
+    if sit2_dir.exists():
+        shutil.rmtree(sit2_dir, ignore_errors=True)
+    input_dir = sit2_dir / "input"
+    loose_imgs_dir = input_dir / "loose_images"
+    work_dir = sit2_dir / "work"
+    loose_imgs_dir.mkdir(parents=True, exist_ok=True)
+
+    orig_md = (baseline_dir / "draft.md").read_text(encoding="utf-8")
+    expanded_md = decondense_markdown(orig_md)
+    text_only_lines = []
+    orig_line_specs = []
+    for line in expanded_md.splitlines():
+        imgs, clean_txt = engine.split_md_images_and_text(line)
+        text_only_lines.append(clean_txt)
+        if imgs:
+            orig_line_specs.append((clean_txt, imgs))
+    text_md_path = input_dir / "text.md"
+    text_md_path.write_text("\n".join(text_only_lines) + "\n", encoding="utf-8")
+
+    src_imgs = sorted((baseline_dir / "assets").glob("*.png"))
+    shuffled_order = src_imgs[::2][::-1] + src_imgs[1::2]
+    old_to_shuffled = {}
+    for new_idx, old_path in enumerate(shuffled_order, start=1):
+        new_name = f"shuffled_fig_{new_idx:02d}.png"
+        shutil.copy2(old_path, loose_imgs_dir / new_name)
+        old_to_shuffled[old_path.name] = new_name
+
+    # Step 3A: Run ingest-folder WITHOUT --image-map -> verify zero leaked context
+    ing_no_map = engine.ingest_folder_to_draft(text_md_path, loose_imgs_dir, work_dir)
+    zero_leaked_context = (
+        ing_no_map["placed_images"] == 0
+        and ing_no_map["unplaced_images"] == 17
+        and len(ing_no_map.get("unplaced_images_manifest", [])) == 17
+    )
+    print(f"  [Blind Check] Zero leaked context without --image-map: {zero_leaked_context} (unplaced manifest={ing_no_map['unplaced_images']})")
+
+    # Step 3B: Build explicit image_map.json and run ingest-folder WITH --image-map
+    image_map_entries = []
+    for clean_txt, imgs in orig_line_specs:
+        plain_match = re.escape(engine.strip_md_formatting(clean_txt).strip()[:48])
+        entry_imgs = []
+        for tag in imgs:
+            m = re.match(r"!\[[^\]]*\]\(assets/([^)#]+)#([^)]+)\)", tag)
+            if m:
+                old_fname, spec = m.group(1), m.group(2)
+                entry_imgs.append({"image": old_to_shuffled[old_fname], "spec": spec})
+        image_map_entries.append({
+            "match": plain_match,
+            "position": "prepend",
+            "images": entry_imgs,
+        })
+    image_map_path = work_dir / "image_map.json"
+    image_map_path.write_text(json.dumps(image_map_entries, indent=2), encoding="utf-8")
+
+    ing_res = engine.ingest_folder_to_draft(text_md_path, loose_imgs_dir, work_dir, image_map_path)
+    work_draft = Path(ing_res["draft_path"])
+    print(f"  [Ingest]      Loose images matched & placed via --image-map: {ing_res['placed_images']} / {ing_res['total_loose_images']}")
+
+    est_before = engine.run_two_stage_estimate(work_draft, lang="en", target_pages=1)
+    raw_pages = est_before["raw_estimate"]["estimated_pages"]
+
+    md_now = work_draft.read_text(encoding="utf-8")
+    md_now, p1_cnt = engine.apply_pass1_light_condense(md_now)
+    md_now, t2_cnt = engine.apply_abbreviations_to_md(md_now, engine.DEFAULT_TIER2_ABBRS)
+    work_draft.write_text(md_now, encoding="utf-8")
+
+    out_docx = sit2_dir / "situation2_reconstructed.docx"
+    engine.compile_draft_to_docx(work_draft, out_docx, engine.DEFAULT_TEMPLATE, lang="en", target_pages=1)
+    ver_res = engine.verify_docx(out_docx, expected_pages=1, expected_images=17, expected_tables=6)
+    recon_img_positions = get_paragraph_image_positions(out_docx)
+
+    positions_match = recon_img_positions == sample_img_positions
+    print(f"  [Estimate]    Raw Expanded Length : {raw_pages:.3f} pages")
+    print(f"  [Verify]      Final Reconstructed Pages: {ver_res['metrics']['estimated_pages']:.3f} pages ({ver_res['metrics']['estimated_lines']} lines)")
+    print(f"  [Verify]      Shuffled Image Anchor Positions Match Sample 100%: {positions_match}")
+    print(f"  [Verify]      All Structural Checks Passed: {ver_res['all_passed']}")
+
+    return {
+        "situation": "Situation 2: text.md + 17 Shuffled External Images",
+        "passed": zero_leaked_context and ver_res["all_passed"] and positions_match and (ing_res["placed_images"] == 17),
+        "zero_leaked_context": zero_leaked_context,
+        "placed_images": ing_res["placed_images"],
+        "raw_expanded_pages": raw_pages,
+        "final_reconstructed_pages": ver_res["metrics"]["estimated_pages"],
+        "image_positions_exact_match": positions_match,
+        "verification": ver_res,
+    }
+
+
+def test_situation_3_conversation_input(work_root: Path, baseline_dir: Path, sample_img_positions: list) -> dict:
+    """
+    SITUATION 3: Conversational Input & Back-and-Forth Co-Editing
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 3: Conversational Input, Pruning, Abbr Approval & Add-ons")
+    print("=" * 72)
+
+    sit3_dir = work_root / "situation3_conversation_input"
+    if sit3_dir.exists():
+        shutil.rmtree(sit3_dir, ignore_errors=True)
+    work_dir = sit3_dir / "work"
+    chat_uploads_dir = sit3_dir / "chat_uploads"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    chat_uploads_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(baseline_dir / "assets", work_dir / "assets", dirs_exist_ok=True)
+
+    for img_name in ("image16.png", "image17.png"):
+        src_p = work_dir / "assets" / img_name
+        shutil.move(str(src_p), str(chat_uploads_dir / img_name))
+
+    orig_md = (baseline_dir / "draft.md").read_text(encoding="utf-8")
+    expanded_md = decondense_markdown(orig_md)
+    all_lines = expanded_md.splitlines()
+
+    split_idx = next(i for i, l in enumerate(all_lines) if "Course Cases (Week 5)" in l)
+    initial_lines = list(all_lines[:split_idx])
+    chat_addon_lines = list(all_lines[split_idx:])
+
+    clean_addon_lines = []
+    for l in chat_addon_lines:
+        _, txt = engine.split_md_images_and_text(l)
+        clean_addon_lines.append(txt)
+
+    filler_lines = [
+        "[LOW-YIELD NOTE 1] This introductory background paragraph repeats syllabus grading policies and office hours that will never be tested on the final exam.",
+        "[LOW-YIELD NOTE 2] Historical trivia about ancient silk road caravans that is purely for lecture motivation and not part of any quantitative model.",
+        "[LOW-YIELD NOTE 3] Verbose step-by-step arithmetic walkthrough of plugging numbers into a calculator for basic addition and subtraction.",
+        "[LOW-YIELD NOTE 4] Duplicate summary paragraph repeating the exact definition of supply chain management already stated at the top of column 1.",
+    ]
+    initial_lines = initial_lines[:15] + filler_lines + initial_lines[15:]
+
+    work_draft = work_dir / "draft.md"
+    work_draft.write_text("\n".join(initial_lines) + "\n", encoding="utf-8")
+
+    est_turn1 = engine.run_two_stage_estimate(work_draft, lang="en", target_pages=1)
+    print(f"  [Turn 1 Estimate] Partial + Bloated Draft: {est_turn1['raw_estimate']['estimated_pages']:.3f} pages, {len(est_turn1['tier2_abbreviation_candidates'])} Tier-2 abbr candidates proposed")
+
+    patch_spec = {
+        "remove_patterns": [r"^\[LOW-YIELD NOTE \d+\]"],
+        "append_blocks": [
+            {
+                "after_match": "EOF",
+                "lines": clean_addon_lines,
+                "images": [
+                    {
+                        "src": str(chat_uploads_dir / "image16.png"),
+                        "line_match": r"customer-centric",
+                        "spec": "anchor:cx=1044575,cy=897890,relH=column,offH=-8255,relV=paragraph,offV=179705,wrap=wrapTight,behind=1,px=21272,py=21386,er=0,eb=3810",
+                    },
+                    {
+                        "src": str(chat_uploads_dir / "image17.png"),
+                        "line_match": r"Soft 3 Dollars",
+                        "spec": "anchor:cx=884555,cy=520065,relH=column,offH=1703705,relV=paragraph,offV=379730,wrap=wrapTight,behind=1,px=21398,py=21099,er=4445,eb=635",
+                    },
+                ],
+            }
+        ],
+        "approved_abbrs": engine.DEFAULT_TIER2_ABBRS,
+    }
+    patch_json_path = sit3_dir / "chat_patch.json"
+    patch_json_path.write_text(json.dumps(patch_spec, indent=2), encoding="utf-8")
+
+    patch_res = engine.apply_chat_patch(work_draft, patch_spec)
+    md_now = work_draft.read_text(encoding="utf-8")
+    md_now, p1_cnt = engine.apply_pass1_light_condense(md_now)
+    work_draft.write_text(md_now, encoding="utf-8")
+
+    out_docx = sit3_dir / "situation3_reconstructed.docx"
+    engine.compile_draft_to_docx(work_draft, out_docx, engine.DEFAULT_TEMPLATE, lang="en", target_pages=1)
+    ver_res = engine.verify_docx(out_docx, expected_pages=1, expected_images=17, expected_tables=6)
+    recon_img_positions = get_paragraph_image_positions(out_docx)
+
+    positions_match = recon_img_positions == sample_img_positions
+    print(f"  [Turn 2 Patch]    Removed filler lines: {patch_res['removed_lines']}, Inserted chat blocks: {patch_res['inserted_blocks']}, Abbrs applied: {patch_res['abbr_replacements']}")
+    print(f"  [Turn 3 Verify]   Final Reconstructed Pages: {ver_res['metrics']['estimated_pages']:.3f} pages ({ver_res['metrics']['estimated_lines']} lines)")
+    print(f"  [Turn 3 Verify]   Image Anchor Positions Match Sample 100%: {positions_match}")
+    print(f"  [Turn 3 Verify]   All Structural Checks Passed: {ver_res['all_passed']}")
+
+    return {
+        "situation": "Situation 3: Conversational Input, Pruning, Abbr Approval & Add-ons",
+        "passed": ver_res["all_passed"] and positions_match and (patch_res["removed_lines"] == 4),
+        "removed_low_yield_lines": patch_res["removed_lines"],
+        "abbr_replacements": patch_res["abbr_replacements"],
+        "final_reconstructed_pages": ver_res["metrics"]["estimated_pages"],
+        "image_positions_exact_match": positions_match,
+        "verification": ver_res,
+    }
+
+
+def test_situation_4_style_and_bullet_normalization(work_root: Path) -> dict:
+    """
+    SITUATION 4: Style & Bullet Audit (MGT4270 Sample vs Codex DBA5110 Output)
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 4: Style & Bullet Normalization (MGT4270 vs DBA5110)")
+    print("=" * 72)
+
+    sit4_dir = work_root / "situation4_style_audit"
+    if sit4_dir.exists():
+        shutil.rmtree(sit4_dir, ignore_errors=True)
+    sit4_dir.mkdir(parents=True, exist_ok=True)
+
+    sample_ver = engine.verify_docx(SAMPLE_DOCX, expected_pages=1, expected_images=17, expected_tables=6)
+    dba_raw_ver = engine.verify_docx(DBA5110_DOCX, expected_pages=1, expected_images=0, expected_tables=0)
+    raw_caught_issues = (
+        not dba_raw_ver["checks"]["orange_bound_with_italic"]
+        and not dba_raw_ver["checks"]["orange_selective_vs_blue_underline"]
+        and not dba_raw_ver["checks"]["bullet_ratio_within_limit"]
+        and not dba_raw_ver["checks"]["has_underlined_emphasis"]
+    )
+
+    ext_dir = sit4_dir / "extracted_dba5110"
+    engine.extract_docx_to_draft(DBA5110_DOCX, ext_dir)
+    draft_path = ext_dir / "draft.md"
+    raw_md = draft_path.read_text(encoding="utf-8")
+    norm_md, norm_fixes = engine.normalize_style_and_bullets(raw_md)
+    draft_path.write_text(norm_md, encoding="utf-8")
+
+    rebuilt_docx = sit4_dir / "dba5110_normalized.docx"
+    engine.compile_draft_to_docx(draft_path, rebuilt_docx, engine.DEFAULT_TEMPLATE, lang="en", target_pages=1)
+    rebuilt_ver = engine.verify_docx(rebuilt_docx, expected_pages=1, expected_images=0, expected_tables=0)
+
+    print(f"  [MGT4270 Sample]  All Checks Passed: {sample_ver['all_passed']} (Bullets: {sample_ver['metrics']['bullet_ratio_pct']}%, Orange Bold-Italic: {sample_ver['metrics']['orange_bold_italic_runs']}, Underlines: {sample_ver['metrics']['underlines_count']})")
+    print(f"  [DBA5110 Raw]     Caught Style Defects: {raw_caught_issues} (Bullets: {dba_raw_ver['metrics']['bullet_ratio_pct']}%, Non-Italic Orange: {dba_raw_ver['metrics']['orange_bold_non_italic_runs']}, Underlines: {dba_raw_ver['metrics']['underlines_count']})")
+    print(f"  [DBA5110 Norm]    All Checks Passed: {rebuilt_ver['all_passed']} (Fixes: {norm_fixes}, Bullets: {rebuilt_ver['metrics']['bullet_ratio_pct']}%, Orange Bold-Italic: {rebuilt_ver['metrics']['orange_bold_italic_runs']}, Non-Italic Orange: {rebuilt_ver['metrics']['orange_bold_non_italic_runs']}, Underlines: {rebuilt_ver['metrics']['underlines_count']})")
+
+    passed = (
+        sample_ver["all_passed"]
+        and raw_caught_issues
+        and rebuilt_ver["all_passed"]
+        and ("**1**:N" not in norm_md)
+        and ("****" not in norm_md)
+    )
+    return {
+        "situation": "Situation 4: Style & Bullet Normalization (MGT4270 vs DBA5110)",
+        "passed": passed,
+        "sample_verification": sample_ver,
+        "dba5110_raw_caught_defects": raw_caught_issues,
+        "normalization_fixes_count": norm_fixes,
+        "rebuilt_metrics": rebuilt_ver["metrics"],
+    }
+
+
+def test_situation_5_4model_feedback_and_anti_gap(work_root: Path) -> dict:
+    """
+    SITUATION 5: 4-Model Blind Test Feedback & Anti-Gap/Anti-Pinch Layout Verification
+    1. Verifies 2-phase longest-first definition shielding in apply_abbreviations_to_md
+       ("Supply Chain Management (SCM)", "Weighted Moving Averages (++WMA++)", "++**3PL**++ (Third-Party Logistics)")
+    2. Verifies bad word clippings ("Low Pric", "expment", "lgsts", "Third-Party Logistics") are absent from DEFAULT_TIER2_ABBRS
+    3. Verifies --image-map "position": "insert_after" + "text" + multi-image "images" list
+    4. Rebuilds Opus and AGY Blind drafts and verifies anti-gap geometry (#full offV >= 89535 & cy <= 876935,
+       no left+right corridor pinch, w:lineRule="auto" on inline drawings, and 1-page FIT)
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 5: 4-Model Feedback, Abbr Shielding & Anti-Gap Layout")
+    print("=" * 72)
+
+    sit5_dir = work_root / "situation5_4model_fixes"
+    if sit5_dir.exists():
+        shutil.rmtree(sit5_dir, ignore_errors=True)
+    sit5_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Test abbreviation definition shielding
+    sample_abbr_text = (
+        "# 1. Introduction to Supply Chain Management (SCM)\n"
+        "Supply Chain Management and Supply Chain are core concepts.\n"
+        "Weighted Moving Averages (++WMA++) and Weighted Moving Averages are used with Moving Averages (MA) and Moving Averages.\n"
+        "- ++**3PL**++ (Third-Party Logistics): Outsourced logistics and Third-Party Logistics providers.\n"
+    )
+    test_abbr_dict = dict(engine.DEFAULT_TIER2_ABBRS)
+    test_abbr_dict["Third-Party Logistics"] = "3PL"
+    condensed_abbr_text, _ = engine.apply_abbreviations_to_md(sample_abbr_text, test_abbr_dict)
+    abbr_shield_ok = (
+        "Introduction to Supply Chain Management (SCM)" in condensed_abbr_text
+        # "Supply Chain" is never defined in this text, so its first use keeps the definition
+        and "SCM and Supply Chain (SC) are core concepts." in condensed_abbr_text
+        and "Weighted Moving Averages (++WMA++) and WMA" in condensed_abbr_text
+        and "Moving Averages (MA) and MA." in condensed_abbr_text
+        and "++**3PL**++ (Third-Party Logistics): Outsourced logistics and 3PL providers." in condensed_abbr_text
+    )
+    bad_abbrs_removed = all(
+        bad_key not in engine.DEFAULT_TIER2_ABBRS
+        for bad_key in ("Low Price", "experiments", "logistics", "Third-Party Logistics", "decision", "description", "negative", "end-to-end")
+    )
+    print(f"  [Abbr Shield]     Forward & Reverse Definitions Protected: {abbr_shield_ok}")
+    print(f"  [Abbr Defaults]   Bad Word Clippings Removed: {bad_abbrs_removed}")
+
+    # 2. Test ingest-folder --image-map with "position": "insert_after" + "text" + "images"
+    opus_input_dir = TESTS_DIR / "situation2_text_and_loose_images_opus" / "input"
+    insert_test_dir = sit5_dir / "insert_after_test"
+    insert_map_path = sit5_dir / "insert_map.json"
+    insert_map = [
+        {
+            "match": "Basic models: Stationary Data",
+            "position": "insert_after",
+            "text": "***Forecast Error*** = Actual - Forecast; accuracy metrics:",
+            "images": [
+                {"image": "shuffled_fig_12.png", "spec": "right-45"},
+                {"image": "shuffled_fig_13.png", "spec": "inline"},
+                {"image": "shuffled_fig_14.png", "spec": "inline"},
+            ],
+        }
+    ]
+    insert_map_path.write_text(json.dumps(insert_map, indent=2), encoding="utf-8")
+    ing_insert_res = engine.ingest_folder_to_draft(
+        opus_input_dir / "text.md",
+        opus_input_dir / "loose_images",
+        insert_test_dir,
+        insert_map_path,
+    )
+    inserted_md = (insert_test_dir / "draft.md").read_text(encoding="utf-8")
+    insert_after_ok = (
+        ing_insert_res["placed_images"] == 3
+        and "***Forecast Error*** = Actual - Forecast; accuracy metrics:" in inserted_md
+    )
+    print(f"  [Image Map]       insert_after + text + multi-image list: {insert_after_ok}")
+
+    # 3. Rebuild Opus and AGY Blind drafts and verify anti-gap geometry
+    opus_draft = TESTS_DIR / "situation2_text_and_loose_images_opus" / "work" / "draft.md"
+    opus_rebuilt = sit5_dir / "SCM_CheatSheet_OPUS_rebuilt.docx"
+    engine.compile_draft_to_docx(opus_draft, opus_rebuilt, engine.DEFAULT_TEMPLATE, target_pages=1)
+    opus_ver = engine.verify_docx(opus_rebuilt, expected_pages=1, expected_images=17, expected_tables=6)
+
+    agy_orig_docx = TESTS_DIR / "situation2_text_and_loose_images_agy" / "SCM_CheatSheet.docx"
+    agy_ext_dir = sit5_dir / "agy_work"
+    engine.extract_docx_to_draft(agy_orig_docx, agy_ext_dir)
+    agy_md = (agy_ext_dir / "draft.md").read_text(encoding="utf-8")
+
+    def _to_shorthand(m):
+        rel_path, spec = m.group(1), m.group(2)
+        if spec.startswith("inline"):
+            return f"![img]({rel_path}#inline)"
+        kv = dict(p.split("=", 1) for p in spec[len("anchor:"):].split(",") if "=" in p)
+        cx = int(kv.get("cx", 800000))
+        offH = int(kv.get("offH", 0))
+        pct = round(cx * 100.0 / 2444750.0)
+        if pct >= 85:
+            return f"![img]({rel_path}#full)"
+        side = "left" if offH < 100000 else "right"
+        return f"![img]({rel_path}#{side}-{pct})"
+
+    agy_short_md = re.sub(r"!\[[^\]]*\]\(([^)#]+)#([^)]+)\)", _to_shorthand, agy_md)
+    agy_short_path = agy_ext_dir / "draft_shorthand.md"
+    agy_short_path.write_text(agy_short_md, encoding="utf-8")
+    agy_rebuilt = sit5_dir / "SCM_CheatSheet_AGY_rebuilt.docx"
+    engine.compile_draft_to_docx(agy_short_path, agy_rebuilt, engine.DEFAULT_TEMPLATE, target_pages=1)
+    agy_ver = engine.verify_docx(agy_rebuilt, expected_pages=1, expected_images=17, expected_tables=6)
+
+    print(f"  [Opus Rebuilt]    All Checks Passed: {opus_ver['all_passed']} (Pages: {opus_ver['metrics']['estimated_pages']:.3f}, Lines: {opus_ver['metrics']['estimated_lines']})")
+    print(f"  [AGY Rebuilt]     All Checks Passed: {agy_ver['all_passed']} (Pages: {agy_ver['metrics']['estimated_pages']:.3f}, Lines: {agy_ver['metrics']['estimated_lines']})")
+
+    passed = (
+        abbr_shield_ok
+        and bad_abbrs_removed
+        and insert_after_ok
+        and opus_ver["all_passed"]
+        and agy_ver["all_passed"]
+        and opus_ver["metrics"]["estimated_pages"] <= 0.988
+        and agy_ver["metrics"]["estimated_pages"] <= 0.988
+    )
+    return {
+        "situation": "Situation 5: 4-Model Blind Test Feedback & Anti-Gap Layout Fixes",
+        "passed": passed,
+        "abbr_shield_ok": abbr_shield_ok,
+        "bad_abbrs_removed": bad_abbrs_removed,
+        "insert_after_ok": insert_after_ok,
+        "opus_rebuilt_pages": opus_ver["metrics"]["estimated_pages"],
+        "agy_rebuilt_pages": agy_ver["metrics"]["estimated_pages"],
+    }
+
+
+def write_synthetic_png(path: Path, width: int, height: int):
+    """Write a small solid-grey RGB PNG so the generic tests need no course images."""
+    raw = b"".join(b"\x00" + b"\xc8" * (width * 3) for _ in range(height))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _run_texts(line: str) -> list:
+    """Return (text, color, underline, vertAlign) for each run append_inline_runs emits for `line`."""
+    p_el = ET.Element("p")
+    engine.append_inline_runs(p_el, line, engine.PRESETS["en"])
+    w = engine.NS["w"]
+    out = []
+    for r in p_el:
+        rPr = r.find("w:rPr", engine.NS)
+        va = rPr.find("w:vertAlign", engine.NS)
+        out.append((
+            r.find("w:t", engine.NS).text,
+            rPr.find("w:color", engine.NS).get(f"{{{w}}}val"),
+            rPr.find("w:u", engine.NS) is not None,
+            va.get(f"{{{w}}}val") if va is not None else "",
+        ))
+    return out
+
+
+def test_situation_6_generic_non_sample_inputs(work_root: Path) -> dict:
+    """
+    SITUATION 6: Inputs that do NOT come from the MGT4270 sample (guards against overfitting):
+    programming text (C++, 2**10, ~5), a database course draft, a hand-written Word doc with
+    Heading styles / hyperlinks / full-width screenshot, loose images with spaces and parentheses
+    in their names, a JPEG, escaped table pipes, ### headings and blank lines.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 6: Generic Non-Sample Inputs (Overfitting Guard)")
+    print("=" * 72)
+    sit6 = work_root / "situation6_generic"
+    sit6.mkdir(parents=True, exist_ok=True)
+    checks = {}
+    any_png = sit6 / "synthetic.png"
+    write_synthetic_png(any_png, 400, 160)
+
+    # 1. Literal programming text is never parsed as formatting
+    checks["literal_cpp"] = _run_texts("C++ and C++ are languages") == [("C++ and C++ are languages", "000000", False, "")]
+    checks["literal_pow_tilde"] = all(len(_run_texts(t)) == 1 for t in ("2**10 and 3**2", "~5 units and ~10 units"))
+    checks["code_span_literal"] = _run_texts("use `**bold**` here")[1][0] == "**bold**"
+    checks["dunder_literal"] = _run_texts("def __init__(self) and __repr__") == [
+        ("def __init__(self) and __repr__", "000000", False, "")]
+    checks["black_bold_still_works"] = len(_run_texts("__Key Point__: x")) == 2
+    checks["grammar_still_works"] = [c for _, c, _, _ in _run_texts("***Term***: ++key++ and H~2~O")][:3] == [
+        engine.COLOR_ORANGE, "000000", engine.COLOR_BLUE]
+
+    # 2. Pass-1 never produces lossy or grammar-colliding symbols
+    p1, _ = engine.apply_pass1_light_condense("Cost is approximately 5.\nScore is no less than 3; less than ideal.\n")
+    checks["pass1_safe"] = "≈ 5" in p1 and "no less than 3" in p1 and "less than ideal" in p1 and "~" not in p1
+    p1b, _ = engine.apply_pass1_light_condense("Keys matter. It is important to note that every table has one.\n")
+    checks["pass1_recapitalizes"] = p1b.strip() == "Keys matter. Every table has one."
+
+    # 3. Abbreviations: discovered from the draft itself; undefined ones are defined on first use
+    db_md = ("An Entity Relationship Diagram (ERD) models data.\n"
+             "Draw the Entity Relationship Diagram first; every Entity Relationship Diagram has keys.\n")
+    cands = {c["full_term"]: c for c in engine.propose_tier2_abbreviations(db_md)}
+    checks["abbr_discovered"] = cands.get("Entity Relationship Diagram", {}).get("source") == "defined_in_draft"
+    undefined, _ = engine.apply_abbreviations_to_md("Data Warehouse design. A Data Warehouse is big.\n", {"Data Warehouse": "DW"})
+    checks["abbr_defined_on_first_use"] = undefined.strip() == "Data Warehouse (DW) design. A DW is big."
+
+    # 4. Build: escaped pipes, ### headings, blank lines skipped, JPEG content type, #inline shorthand
+    d = sit6 / "build"
+    (d / "assets").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(any_png, d / "assets" / "fig.png")
+    jpg_ok = subprocess.run(["sips", "-s", "format", "jpeg", str(any_png), "--out", str(d / "assets" / "p.jpg")],
+                            capture_output=True).returncode == 0 if shutil.which("sips") else False
+    jpg_line = "![](assets/p.jpg#right-30) jpeg beside text\n" if jpg_ok else ""
+    (d / "draft.md").write_text(
+        "# Week 3 Normal Forms\n\n| Form | Rule a \\| b |\n| --- | --- |\n| 1NF | atomic |\n\n"
+        "### Third Normal Form\n\n![](assets/fig.png#inline)\n" + jpg_line, encoding="utf-8")
+    out_docx = d / "o.docx"
+    engine.compile_draft_to_docx(d / "draft.md", out_docx, engine.DEFAULT_TEMPLATE, "en", 1)
+    with zipfile.ZipFile(out_docx) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+        ctypes = z.read("[Content_Types].xml").decode()
+    body = root.find("w:body", engine.NS)
+    texts = ["".join(t.text or "" for t in p.iter(f"{{{engine.NS['w']}}}t")) for p in body.findall("w:p", engine.NS)]
+    tbl = body.find("w:tbl", engine.NS)
+    checks["escaped_pipe_cell"] = len(tbl.findall("w:tblGrid/w:gridCol", engine.NS)) == 2
+    checks["h3_rendered_as_header"] = "Third Normal Form" in texts and not any(t.startswith("#") for t in texts)
+    checks["blank_lines_skipped"] = "" not in [t for t, p in zip(texts, body.findall("w:p", engine.NS))
+                                               if p.find(".//w:drawing", engine.NS) is None]
+    checks["inline_shorthand_is_inline"] = body.find(".//wp:inline", engine.NS) is not None
+    checks["jpeg_content_type"] = (not jpg_ok) or 'Extension="jpg"' in ctypes
+    ver = engine.verify_docx(out_docx, 1)
+    checks["plain_sheet_structurally_valid"] = ver["all_passed"]
+
+    # 5. extract-docx on a hand-written portrait Word doc (Heading style, hyperlink, w:br, full-width image)
+    w_ns, r_ns = engine.NS["w"], engine.NS["r"]
+    doc_xml = (
+        f'<w:document xmlns:w="{w_ns}" xmlns:r="{r_ns}" xmlns:wp="{engine.NS["wp"]}" xmlns:a="{engine.NS["a"]}" '
+        f'xmlns:pic="{engine.NS["pic"]}"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Week 3</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink r:id="rIdL"><w:r><w:t>the slides</w:t></w:r></w:hyperlink></w:p>'
+        '<w:p><w:r><w:t>one</w:t><w:br/><w:t>two</w:t></w:r></w:p>'
+        '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="5731510" cy="2865755"/><a:graphic><a:graphicData><pic:pic>'
+        '<pic:blipFill><a:blip r:embed="rIdI"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+        '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>'
+        '</w:body></w:document>')
+    rels_xml = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rIdI" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image1.png"/>'
+                '<Relationship Id="rIdL" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="http://x" TargetMode="External"/>'
+                '</Relationships>')
+    rough = sit6 / "rough.docx"
+    with zipfile.ZipFile(rough, "w") as z:
+        z.writestr("word/document.xml", doc_xml)
+        z.writestr("word/_rels/document.xml.rels", rels_xml)
+        z.writestr("word/media/image1.png", any_png.read_bytes())
+    engine.extract_docx_to_draft(rough, sit6 / "rough_work")
+    ext_lines = (sit6 / "rough_work" / "draft.md").read_text(encoding="utf-8").splitlines()
+    checks["heading_style_extracted"] = ext_lines[0] == "# Week 3"
+    checks["hyperlink_text_kept"] = ext_lines[1] == "See the slides"
+    checks["line_break_is_space"] = ext_lines[2] == "one two"
+    cx_m = re.search(r"cx=(\d+)", ext_lines[3])
+    checks["full_width_image_fits_column"] = bool(cx_m) and int(cx_m.group(1)) <= engine.COL_W_EMU
+
+    # 6. ingest-folder: literal match with parentheses, filenames with spaces/parentheses, honest counts
+    imgs_dir = sit6 / "loose"
+    imgs_dir.mkdir(exist_ok=True)
+    shutil.copy2(any_png, imgs_dir / "Screenshot 2026 (1).png")
+    (sit6 / "text.md").write_text("## Critical Ratio (CR) explained\n| a | b |\n| --- | --- |\n", encoding="utf-8")
+    (sit6 / "map.json").write_text(json.dumps([
+        {"match": "Critical Ratio (CR)", "image": "Screenshot 2026 (1).png", "spec": "right-30"},
+        {"match": "no such line anywhere", "image": "Screenshot 2026 (1).png"},
+    ]), encoding="utf-8")
+    ing = engine.ingest_folder_to_draft(sit6 / "text.md", imgs_dir, sit6 / "ing_work", sit6 / "map.json")
+    ing_md = (sit6 / "ing_work" / "draft.md").read_text(encoding="utf-8")
+    parsed = engine.parse_image_tag(engine.split_md_images_and_text(ing_md.splitlines()[0])[0][0], sit6 / "ing_work")
+    checks["literal_match_with_parens"] = ing_md.startswith("![](assets/Screenshot_2026_1.png#right-30) ## Critical")
+    checks["safe_asset_name_resolves"] = parsed is not None and parsed["path"].exists()
+    checks["unmatched_reported"] = len(ing["unmatched_mappings"]) == 1
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Generic Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    if not jpg_ok:
+        print("  [Note]            'sips' unavailable: JPEG content-type check skipped")
+    return {"situation": "Situation 6: Generic Non-Sample Inputs", "passed": not failed, "checks": checks}
+
+
+def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
+    print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
+    return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
+
+
+def test_render_calibration(docx_paths: list) -> dict:
+    """Opt-in: compare the line model with Microsoft Word's real layout on reconstructed sheets."""
+    print("\n" + "=" * 72)
+    print("RUNNING RENDER CALIBRATION: Line Model vs Microsoft Word Layout")
+    print("=" * 72)
+    rows = []
+    for p in docx_paths:
+        render = engine.render_page_fit(p, 1)
+        if not render.get("renderer"):
+            return _skipped("Render calibration", [render.get("reason")], reason="Word unavailable")
+        model = engine.verify_docx(p, 1)["metrics"]["estimated_pages"]
+        rows.append({"docx": p.name, "line_model_pages": model, "word_filled_pages": render["filled_pages"],
+                     "word_pages": render["rendered_pages"]})
+        print(f"  [{p.name}] line model {model:.3f} vs Word {render['filled_pages']:.3f} ({render['rendered_pages']} page(s))")
+    passed = all(abs(r["line_model_pages"] - r["word_filled_pages"]) <= 0.05 for r in rows)
+    return {"situation": "Render calibration (line model vs Word)", "passed": passed, "rows": rows}
+
+
+def main():
+    work_root = prepare_work_root()
+    results = []
+    sample_fixtures = [SAMPLE_DOCX]
+    if all(p.exists() for p in sample_fixtures):
+        print("Preparing Baseline Extraction from Read-Only Sample MGT4270 Cheat Sheet...")
+        baseline_dir = work_root / "_baseline_mgt4270"
+        engine.extract_docx_to_draft(SAMPLE_DOCX, baseline_dir)
+        sample_img_positions = get_paragraph_image_positions(SAMPLE_DOCX)
+        results.append(test_situation_1_rough_word(work_root, baseline_dir, sample_img_positions))
+        results.append(test_situation_2_text_and_loose_images(work_root, baseline_dir, sample_img_positions))
+        results.append(test_situation_3_conversation_input(work_root, baseline_dir, sample_img_positions))
+    else:
+        for name in ("Situation 1", "Situation 2", "Situation 3"):
+            results.append(_skipped(name, [p for p in sample_fixtures if not p.exists()]))
+
+    sit4_fixtures = [SAMPLE_DOCX, DBA5110_DOCX]
+    missing4 = [p for p in sit4_fixtures if not p.exists()]
+    results.append(_skipped("Situation 4", missing4) if missing4 else test_situation_4_style_and_bullet_normalization(work_root))
+
+    sit5_fixtures = [
+        TESTS_DIR / "situation2_text_and_loose_images_opus" / "input",
+        TESTS_DIR / "situation2_text_and_loose_images_opus" / "work" / "draft.md",
+        TESTS_DIR / "situation2_text_and_loose_images_agy" / "SCM_CheatSheet.docx",
+    ]
+    missing5 = [p for p in sit5_fixtures if not p.exists()]
+    results.append(_skipped("Situation 5", missing5) if missing5 else test_situation_5_4model_feedback_and_anti_gap(work_root))
+
+    results.append(test_situation_6_generic_non_sample_inputs(work_root))
+
+    if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
+        rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]
+        if rebuilt:
+            results.append(test_render_calibration(rebuilt))
+
+    shutil.rmtree(work_root, ignore_errors=True)
+
+    all_passed = all(r["passed"] for r in results)
+    ran = [r for r in results if not r.get("skipped")]
+    summary = {"all_situations_passed": all_passed, "ran": len(ran), "skipped": len(results) - len(ran), "results": results}
+    report_path = TESTS_DIR / "test_report.json"
+    try:
+        report_path.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+    except PermissionError:
+        fallback_report = Path(tempfile.gettempdir()) / "cheatsheet_test_report.json"
+        fallback_report.write_text(json.dumps(summary, indent=2, default=str), encoding="utf-8")
+
+    n_pass = sum(1 for r in ran if r["passed"])
+    print("\n" + "=" * 72)
+    print(f"OVERALL TEST SUITE RESULT: {'PASS' if all_passed else 'FAIL'} ({n_pass}/{len(ran)} ran, {len(results) - len(ran)} skipped)")
+    print("=" * 72)
+    if not all_passed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

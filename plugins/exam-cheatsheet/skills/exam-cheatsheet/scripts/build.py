@@ -10,6 +10,7 @@ Zero-dependency Python 3 script for:
 5. condense      : Apply Pass-1 light tightening, Tier-1 symbols, Tier-2 abbreviations, and line packing
 6. build         : Compile draft.md + assets/ into 4-column A4 Landscape Microsoft Word (.docx)
 7. verify        : Validate generated .docx structure, page fit, image bounds, tables, and 3-color hierarchy
+8. render        : Measure real page count / fill by laying the .docx out in Microsoft Word (macOS)
 """
 
 import argparse
@@ -22,6 +23,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import time
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -109,7 +111,8 @@ TIER1_VERBOSE_PHRASES = [
     (r"\b leads to a significant increase in\b", " significantly increases"),
 ]
 
-# Default Domain Abbreviations (Tier-2 Candidates — Clean Standard Acronyms Only)
+# Built-in Tier-2 candidates. They originate from one supply-chain course and simply never match in other
+# subjects; course-independent candidates come from discover_defined_abbreviations() on the user's draft.
 DEFAULT_TIER2_ABBRS = {
     "Supply Chain Management": "SCM",
     "Supply Chain Risk Management": "SCRM",
@@ -123,7 +126,6 @@ DEFAULT_TIER2_ABBRS = {
     "Greater Bay Area": "GBA",
     "Moving Averages": "MA",
     "Weighted Moving Averages": "WMA",
-    "Linear Regression": "Linear Regr.",
     "Critical Ratio": "CR",
     "Baltic Dry Index": "BDI",
     "Stock Keeping Unit": "SKU",
@@ -224,6 +226,9 @@ def format_run_to_md(text: str, color: str, bold: bool, italic: bool, underline:
         if underline:
             return f"{lead}++{core}++{trail}"
         if bold:
+            # An identifier-like run ("__init__"-shaped) would read back as literal text, so use [b:...]
+            if re.fullmatch(r"[a-z0-9_]+", core):
+                return f"{lead}[b:{core}]{trail}"
             return f"{lead}__{core}__{trail}"
         return text
 
@@ -1844,16 +1849,17 @@ def make_drawing_run(img_info: dict, rid: str, doc_pr_id: int, preset: dict):
 
 # Inline grammar tokens. Openers must not follow a letter/digit so literal text such as "C++ and C++",
 # "2**10" or "x_1__y" is never parsed as formatting; ~sub~ / ^sup^ cannot contain whitespace (Pandoc rule),
-# so "~5 and ~10" stays literal. `code spans` and backslash escapes (\+ \* \_ \~ \^) are always literal.
+# so "~5 and ~10" stays literal; __lowercase_identifier__ (Python dunders such as __init__) stays literal,
+# use [b:...] for black bold in that case. `code spans` and backslash escapes (\+ \* \_ \~ \^) are always literal.
 TOKEN_RE = re.compile(
     r"(`[^`]+`"
     r"|\\[*+_~^\[\]`|]"
     r"|(?<![A-Za-z0-9+])\+\+\*\*(?:(?!\*\*\+\+).)+\*\*\+\+"
     r"|(?<![A-Za-z0-9+])\+\+(?=\S)(?:(?!\+\+).)+?\+\+(?![A-Za-z0-9])"
-    r"|\[blue-b:[^\]]+\]|\[orange:[^\]]+\]"
+    r"|\[blue-b:[^\]]+\]|\[orange:[^\]]+\]|\[b:[^\]]+\]"
     r"|(?<![A-Za-z0-9*])\*\*\*(?=\S)(?:(?!\*\*\*).)+\*\*\*"
     r"|(?<![A-Za-z0-9*])\*\*(?=\S)(?:(?!\*\*).)+\*\*"
-    r"|(?<![A-Za-z0-9_])__(?=\S)(?:(?!__).)+__(?![A-Za-z0-9_])"
+    r"|(?<![A-Za-z0-9_])__(?![a-z0-9_]+__(?![A-Za-z0-9_]))(?=\S)(?:(?!__).)+__(?![A-Za-z0-9_])"
     r"|~[^~\s]+~|\^[^^\s]+\^)"
 )
 
@@ -1872,6 +1878,8 @@ def _classify_token(part: str):
         return part[8:-1], {"color": COLOR_BLUE, "bold": True}
     if part.startswith("[orange:") and part.endswith("]"):
         return part[8:-1], {"color": COLOR_ORANGE}
+    if part.startswith("[b:") and part.endswith("]"):
+        return part[3:-1], {"color": COLOR_BLACK, "bold": True}
     if part.startswith("***") and part.endswith("***") and len(part) > 6:
         return part[3:-3].strip("*_"), {"color": COLOR_ORANGE, "bold": True, "italic": True}
     if part.startswith("**") and part.endswith("**") and len(part) > 4:
@@ -2205,7 +2213,106 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
 # 7. VERIFY (.docx Structural, Page-Fit, Image, Table & Color Audit)
 # ============================================================================
 
-def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int = None, expected_tables: int = None) -> dict:
+WORD_APP_PATH = Path("/Applications/Microsoft Word.app")
+
+_WORD_MEASURE_SCRIPT = """
+on run argv
+    set docPath to item 1 of argv
+    set wasRunning to application "Microsoft Word" is running
+    set d to missing value
+    with timeout of 300 seconds
+        tell application "Microsoft Word"
+            try
+                open POSIX file docPath
+                -- A cold-started Word returns from 'open' before the document exists; wait for it
+                repeat 60 times
+                    if (count of documents) > 0 then
+                        set d to active document
+                        if d is not missing value then exit repeat
+                    end if
+                    delay 0.5
+                end repeat
+                if d is missing value then error "document did not open"
+                -- Wait until background pagination has settled
+                repeat 60 times
+                    set p1 to compute statistics d statistic statistic pages
+                    delay 0.5
+                    if (compute statistics d statistic statistic pages) = p1 then exit repeat
+                end repeat
+                set e to end of content of text object of d
+                set r to create range d start (e - 1) end e
+                set lastPage to get range information r information type active end page number
+                set h to get range information r information type horizontal position relative to page
+                set v to get range information r information type vertical position relative to page
+                set n to compute statistics d statistic statistic pages
+                close d saving no
+                if not wasRunning then quit saving no
+            on error errMsg
+                -- Never leave the temp document (or a Word we started) open after a failure
+                try
+                    if d is not missing value then close d saving no
+                end try
+                if not wasRunning then quit saving no
+                error errMsg
+            end try
+        end tell
+    end timeout
+    return (n as text) & "," & (lastPage as text) & "," & (h as text) & "," & (v as text)
+end run
+"""
+
+
+def render_page_fit(docx_path: Path, target_pages: int = 1) -> dict:
+    """Measure real page usage by laying the .docx out in Microsoft Word (macOS, via AppleScript).
+
+    Returns the rendered page count plus where the last character lands (page, column, height), converted
+    into filled_pages, e.g. 0.995 = last text ends 98% down column 4 of page 1. The line model in
+    estimate_markdown_lines is only an approximation; this is the ground truth Word will print.
+    Returns {"renderer": None, "reason": ...} when Word is not available (Windows/Linux, no Office)."""
+    if sys.platform != "darwin" or not WORD_APP_PATH.exists() or not shutil.which("osascript"):
+        return {"renderer": None, "reason": "Microsoft Word for macOS not available; page fit is a line-model estimate"}
+    import subprocess
+
+    # Work on a copy so Word's ~$ lock files never land in the user's folder
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_render_"))
+    try:
+        tmp_docx = tmp_dir / "render.docx"
+        shutil.copy2(docx_path, tmp_docx)
+        for attempt in range(3):
+            proc = subprocess.run(
+                ["osascript", "-e", _WORD_MEASURE_SCRIPT, str(tmp_docx)],
+                capture_output=True, text=True, timeout=360,
+            )
+            # -2700/-609 "isn't running": a previous call is still quitting Word; wait and retry
+            if proc.returncode == 0 or not any(c in proc.stderr for c in ("-2700", "-609", "-600")):
+                break
+            time.sleep(3)
+    except subprocess.TimeoutExpired:
+        return {"renderer": None, "reason": "Microsoft Word did not respond within 360 s"}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    if proc.returncode != 0:
+        return {"renderer": None, "reason": f"Word automation failed: {proc.stderr.strip()[:300]}"}
+
+    n_pages, last_page, h_pt, v_pt = (float(x) for x in proc.stdout.strip().split(","))
+    margin_pt = MARGIN_DXA / 20.0
+    col_pitch_pt = (COL_W_DXA + COL_SPACE_DXA) / 20.0
+    usable_h_pt = USABLE_H_DXA / 20.0
+    column = min(COLS_NUM, max(1, int((h_pt - margin_pt) // col_pitch_pt) + 1))
+    col_fill = min(1.0, max(0.0, (v_pt - margin_pt) / usable_h_pt))
+    filled_pages = (last_page - 1) + (column - 1 + col_fill) / COLS_NUM
+    return {
+        "renderer": "microsoft_word",
+        "rendered_pages": int(n_pages),
+        "last_text_page": int(last_page),
+        "last_text_column": column,
+        "last_column_fill_pct": round(col_fill * 100, 1),
+        "filled_pages": round(filled_pages, 3),
+        "fits": int(n_pages) <= target_pages,
+    }
+
+
+def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int = None, expected_tables: int = None, render: bool = False) -> dict:
     """Verify a generated .docx cheat sheet against all template and OpenXML integrity constraints."""
     with zipfile.ZipFile(docx_path, "r") as z:
         doc_xml = z.read("word/document.xml")
@@ -2277,7 +2384,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     # Verify no leftover grammar markers in rendered <w:t> text. Only markers with no legitimate literal use
     # are flagged, so text such as "C++", "2**10" or "__init__" is not a false positive.
     full_rendered_text = "".join(t.text or "" for t in body.findall(".//w:t", NS))
-    leftover_md = bool(re.search(r"\[blue-b:|\[orange:|\*\*\*|\+\+\*\*|\*\*\+\+", full_rendered_text))
+    leftover_md = bool(re.search(r"\[blue-b:|\[orange:|\[b:|\*\*\*|\+\+\*\*|\*\*\+\+", full_rendered_text))
 
     # Check image widths fit within column width (2,444,750 EMU)
     oversized_images = 0
@@ -2301,6 +2408,23 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     est = estimate_markdown_lines((tmp_dir / "draft.md").read_text(encoding="utf-8"), tmp_dir, "auto", expected_pages)
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    # Real Word layout beats the line model whenever it is available
+    render_res = render_page_fit(docx_path, expected_pages) if render else None
+    if render_res and render_res.get("renderer"):
+        page_fit_ok = render_res["fits"]
+        page_fit_source = "microsoft_word_render"
+        render_res["spare_lines_approx"] = round(
+            (expected_pages - render_res["filled_pages"]) * PRESETS[est["language"]]["lines_per_col"] * COLS_NUM, 1)
+    else:
+        # +0.03 page calibration margin: the hand-made reference sheet, which fits one page in Word,
+        # itself estimates at ~1.002 pages under this line model.
+        page_fit_ok = est["estimated_pages"] <= expected_pages + 0.03
+        page_fit_source = "line_model_estimate"
+        # Measured against Word on reference builds the line model is within about +/-0.025 pages, so a
+        # result inside that band cannot distinguish "fits" from "spills a few lines onto the next page".
+        if abs(est["estimated_pages"] - expected_pages) <= 0.03:
+            page_fit_source = "line_model_estimate_uncertain"
+
     # Structural checks gate all_passed: a failure means the file is broken or does not fit.
     structural_checks = {
         "openxml_rels_valid": unique_rel_ids and all_blips_resolve,
@@ -2309,9 +2433,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "is_4_columns": col_num == 4,
         "no_oversized_images": oversized_images == 0,
         "table_widths_fit_column": table_widths_ok,
-        # +0.03 page calibration margin: the hand-made reference sheet, which fits one page in Word,
-        # itself estimates at ~1.002 pages under this line model.
-        "fits_page_budget": est["estimated_pages"] <= expected_pages + 0.03,
+        "fits_page_budget": page_fit_ok,
         "image_count_matches": (expected_images is None) or (len(drawings) == expected_images),
         "table_count_matches": (expected_tables is None) or (len(tables) == expected_tables),
     }
@@ -2331,6 +2453,8 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "all_passed": all(structural_checks.values()),
         "style_passed": all(style_checks.values()),
         "style_warnings": [name for name, ok in style_checks.items() if not ok],
+        "page_fit_source": page_fit_source,
+        "render": render_res,
         "checks": checks,
         "metrics": {
             "media_files_count": len(media_files),
@@ -2407,6 +2531,13 @@ def main():
     p_ver.add_argument("--pages", type=int, default=1)
     p_ver.add_argument("--expected-images", type=int, default=None)
     p_ver.add_argument("--expected-tables", type=int, default=None)
+    p_ver.add_argument("--no-render", action="store_true",
+                       help="Skip the Microsoft Word layout check (by default verify measures real page fit in Word when it is installed)")
+
+    # 8. render (Word ground-truth page measurement only)
+    p_ren = sub.add_parser("render", help="Measure real page count and fill of a .docx in Microsoft Word (macOS)")
+    p_ren.add_argument("docx", type=Path, help="Path to .docx")
+    p_ren.add_argument("--pages", type=int, default=1)
 
     args = parser.parse_args()
 
@@ -2455,9 +2586,14 @@ def main():
         res = compile_draft_to_docx(args.draft, args.out_docx, args.template, args.lang, args.pages)
         print(json.dumps(res, indent=2))
     elif args.cmd == "verify":
-        res = verify_docx(args.docx, args.pages, args.expected_images, args.expected_tables)
+        res = verify_docx(args.docx, args.pages, args.expected_images, args.expected_tables, render=not args.no_render)
         print(json.dumps(res, indent=2))
         if not res["all_passed"]:
+            sys.exit(1)
+    elif args.cmd == "render":
+        res = render_page_fit(args.docx, args.pages)
+        print(json.dumps(res, indent=2))
+        if res.get("renderer") and not res["fits"]:
             sys.exit(1)
 
 
