@@ -5,14 +5,39 @@ These symbols and phrase tightenings require no user confirmation because every 
 - `"It is important to note that "` -> `""`
 - `"due to the fact that"` -> `"because"`
 - `"in order to"` -> `"to"`
+- `"with respect to"` -> `"w.r.t."`
 - `"as well as"` -> `"&"`
+- `"and/or"` -> `"/"`
 - `"for example"` -> `"e.g."`
 - `"that is to say"` -> `"i.e."`
 - `"versus"` -> `"vs."`
 - `"approximately"` -> `"~"`
 
-## Tier 2: Course-Specific Abbreviations (Interactive User Approval)
-Course-specific terms and aggressive word clippings must be presented in a candidate table during `cheatsheet-estimate` / `cheatsheet-condense` so the user can approve or customize them:
-- Domain acronyms (`Supply Chain -> SC`, `Supply Chain Management -> SCM`, `Economic Order Quantity -> EOQ`, `Revenue Management -> RM`, `Supply Chain Risk Management -> SCRM`, `Logistics Network Design -> LND`, `Demand Forecasting -> DF`, `Greater Bay Area -> GBA`).
-- Word clippings (`decision -> deci`, `experiments -> expment`, `logistics -> lgsts`, `description -> desc`, `negative -> neg`).
-- When applying Tier-2 abbreviations, preserve parenthetical definitions like `Supply Chain Management (SCM)` on first introduction so the cheat sheet remains self-explanatory during the exam.
+## Tier 2: Course-Specific Abbreviations (Requires Interactive User Approval)
+Course-specific acronyms must be presented in a candidate table during `cheatsheet-estimate` / `cheatsheet-condense` so the user can approve or customize them before `condense` is executed:
+- **Standard Domain Acronyms (`DEFAULT_TIER2_ABBRS`)**:
+  - `Supply Chain Management -> SCM`
+  - `Supply Chain Risk Management -> SCRM`
+  - `Supply Chain -> SC`
+  - `Economic Order Quantity -> EOQ`
+  - `Revenue Management -> RM`
+  - `Logistics Network Design -> LND`
+  - `Demand Forecasting -> DF`
+  - `Greater Bay Area -> GBA`
+  - `Moving Averages -> MA`
+  - `Weighted Moving Averages -> WMA`
+  - `Exponential Smoothing -> ES`
+  - `Mean Absolute Deviation -> MAD`
+  - `Mean Squared Error -> MSE`
+  - `Mean Absolute Percent Error -> MAPE`
+  - `Tracking Signal -> TS`
+  - `Critical Ratio -> CR`
+  - `Baltic Dry Index -> BDI`
+  - `Stock Keeping Unit -> SKU`
+- **Avoid Cryptic Word Clippings by Default**:
+  - Do NOT automatically clip ordinary English words into awkward fragments (`Low Price -> Low Pric`, `experiments -> expment`, `logistics -> lgsts`, `decision -> deci`, `description -> desc`, `negative -> neg`, `end-to-end -> end-to-e`) unless the user specifically requests them.
+
+## Two-Way Parenthetical Definition Protection (`apply_abbreviations_to_md`)
+When applying Tier-2 abbreviations, `scripts/build.py` uses **2-phase longest-first definition shielding**:
+1. **Phase 1 (Shield Definitions)**: Before any replacement runs, all forward parenthetical definitions (`Full Term (ABBR)`, `Full Term (++ABBR++)`, `Full Term (***ABBR***)`) AND reverse parenthetical definitions (`ABBR (Full Term)`, `++**3PL**++ (Third-Party Logistics)`) across all dictionary entries are shielded with temporary tokens (`\x00DEF_i\x00`).
+2. **Phase 2 (Shield Replaced Tokens)**: Standalone occurrences of `Full Term` outside definitions are replaced longest-first (`Supply Chain Management -> SCM` before `Supply Chain -> SC`) and immediately shielded (`\x00REP_j\x00`) so shorter overlapping phrases (`Supply Chain -> SC`, `Moving Averages -> MA`) never corrupt longer terms (`Supply Chain Management (SCM)` or `Weighted Moving Averages (++WMA++)`).

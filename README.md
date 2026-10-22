@@ -5,8 +5,8 @@ A cross-agent skill package for **Claude Code**, **Antigravity**, and **Codex** 
 ## Key Features
 - **3 Input Modes Supported**:
   1. **Rough Word Doc (`extract-docx`)**: Preserves embedded images' relative paragraph positions, floating tight-wrap (`wp:anchor`), and multi-image groupings while auto-scaling from 1-column rough notes to the `6.8 cm` 4-column grid.
-  2. **Markdown/Text + Loose Image Folder (`ingest-folder`)**: Matches external screenshots to topic paragraphs and sets optimal floating/inline/full-width layouts.
-  3. **Conversational Back-and-Forth (`patch-chat`)**: Insert add-on text/images, prune low-yield sections, and apply user-approved Level-2 abbreviations.
+  2. **Markdown/Text + Loose Image Folder (`ingest-folder`)**: Zero-context image manifest generation + explicit `--image-map` support (`prepend`, `append`, `insert_after`, `insert_before`, `append_eof`, optional `"text"`, and multi-image `"images"` lists) with automatic anti-gap/anti-pinch layout resolution.
+  3. **Conversational Back-and-Forth (`patch-chat`)**: Insert add-on text/images, prune low-yield sections, and apply user-approved Level-2 abbreviations with longest-first forward & reverse definition shielding.
 - **Language Presets**:
   - **English (`--lang en`)**: `6 pt` font (`w:sz=12`), `7 pt` exact line spacing (`w:line=140`), `Times New Roman` + `Songti SC` (`~314.2 lines/page`).
   - **Chinese / Mixed (`--lang zh`)**: `5 pt` font (`w:sz=10`, number `5` in Word), `6 pt` exact line spacing (`w:line=120`), `Songti SC` + `Times New Roman` (`~366.6 lines/page`).

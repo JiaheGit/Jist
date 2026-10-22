@@ -2,7 +2,8 @@
 
 ## 1. Document Architecture
 - Every generated cheat sheet is a valid `.docx` (ZIP archive) containing `word/document.xml`, `word/_rels/document.xml.rels`, `word/styles.xml`, `word/numbering.xml`, and `word/media/image*.png`.
-- All paragraphs use `<w:spacing w:after="0" w:line="140" w:lineRule="exact"/>` in English (`6 pt` font) or `w:line="120"` in Chinese (`5 pt` font) so there is zero wasted inter-paragraph gap.
+- Text-only and `<wp:anchor>` floating-image paragraphs use `<w:spacing w:after="0" w:line="140" w:lineRule="exact"/>` in English (`6 pt` font) or `w:line="120"` in Chinese (`5 pt` font) so there is zero wasted inter-paragraph gap.
+- Paragraphs containing `<wp:inline>` drawings automatically use `w:lineRule="auto"` (`w:after="0"`) so Microsoft Word expands the paragraph height to fit the inline image instead of clipping it to `7pt`.
 
 ## 2. Paragraph Structure: Flush-Left & Inline Packed vs. Bullets (`<= 5%` Bullets)
 - **Quantitative Benchmark (`2025fall MGT4270 final CP.docx`)**:
@@ -37,7 +38,13 @@
     1. Core exam takeaway phrases inside definitions (`defined as the ++management of flows++ ... to ++maximize total supply chain profitability++`).
     2. Sub-item terms enumerated under an Orange cue (`***Inventory related costs***: 1. ++Carrying Cost++: ... 2. ++Order/Setup Cost++: ... 3. ++Stock-Out Cost++: ...`).
 
-## 4. Auto-Proportioned Tables (`w:tbl`)
+## 4. Floating Image Layout Resolution (`resolve_draft_layout_lines`)
+- **`#full` Diagrams**: Capped at `cy <= 876,935 EMU` (`9.86 lines`, matching the `MGT4270` sample Kraljic diagram) with `offV = heading_lines * 89535` when attached to a paragraph with text so the diagram never overlaps its heading or wastes a blank paragraph.
+- **Side Floats (`#right-XX` / `#left-XX`)**:
+  - Uses compact `distL="57150" distR="57150"` (`0.16 cm` horizontal text padding) and aspect-aware height caps (`<= 290,000 EMU` for small icons, `<= 185,000 EMU` for narrow formula strips, `<= 580,000 EMU` for square/portrait figures, `<= 480,000 EMU` for landscape figures).
+  - Prevents left+right corridor pinches across consecutive short paragraphs by aligning overlapping shorthand floats to the same side (`active_side`), staggering `offV`, and clamping `offV + cy` before `<w:tbl>` tables.
+
+## 5. Auto-Proportioned Tables (`w:tbl`)
 - Tables use `<w:tblStyle w:val="TableGrid"/>`.
 - Total grid width across all columns of any table inside a cheat-sheet column MUST equal `3840 dxa`.
 - You can specify explicit column widths in `draft.md` via `<!-- table-cols: 1075,2765 -->` right above a Markdown table, or let `scripts/build.py` automatically proportion column widths based on cell text lengths.

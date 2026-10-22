@@ -109,7 +109,7 @@ TIER1_VERBOSE_PHRASES = [
     (r"\b leads to a significant increase in\b", " significantly increases"),
 ]
 
-# Default Domain Abbreviations (Tier-2 Candidates)
+# Default Domain Abbreviations (Tier-2 Candidates — Clean Standard Acronyms Only)
 DEFAULT_TIER2_ABBRS = {
     "Supply Chain Management": "SCM",
     "Supply Chain Risk Management": "SCRM",
@@ -121,7 +121,6 @@ DEFAULT_TIER2_ABBRS = {
     "Demand Forecasting": "DF",
     "Logistics Network Design": "LND",
     "Greater Bay Area": "GBA",
-    "Third-Party Logistics": "3PL",
     "Moving Averages": "MA",
     "Weighted Moving Averages": "WMA",
     "Linear Regression": "Linear Regr.",
@@ -130,13 +129,6 @@ DEFAULT_TIER2_ABBRS = {
     "Stock Keeping Unit": "SKU",
     "Hong Kong": "HK",
     "Guangzhou": "GZ",
-    "experiments": "expment",
-    "decision": "deci",
-    "logistics": "lgsts",
-    "negative": "neg",
-    "description": "desc",
-    "end-to-end": "end-to-e",
-    "Low Price": "Low Pric",
 }
 
 
@@ -439,106 +431,63 @@ def extract_docx_to_draft(docx_path: Path, output_dir: Path) -> dict:
 # 2. INGEST-FOLDER (Situation 2: text.md + loose_images/ -> draft.md + assets/)
 # ============================================================================
 
-# Built-in Visual Signature & Topic Rules for Automatic Loose Image Placement
-BUILTIN_VISUAL_SIGNATURES = [
-    {
-        "match_text": r"Order too little \(Risk of Understocking\)",
-        "w_px": 402, "h_px": 106,
-        "spec": "anchor:cx=752475,cy=163830,relH=margin,offH=1510665,relV=margin,offV=6170930,wrap=wrapSquare,behind=0,px=21600,py=21600,er=0,eb=1270",
-    },
-    {
-        "match_text": r"shipping rate \(\$/ton mile\)",
-        "w_px": 424, "h_px": 66,
-        "spec": "anchor:cx=1264920,cy=196215,relH=column,offH=1001186,relV=paragraph,offV=91892,wrap=wrapTight,behind=1,px=21470,py=19573,er=5080,eb=0",
-    },
-    {
-        "match_text": r"Main Carrier Types:\s*Container Shipping",
-        "w_px": 450, "h_px": 268,
-        "spec": "anchor:cx=713740,cy=424815,relH=column,offH=1581150,relV=paragraph,offV=97155,wrap=wrapTight,behind=1,px=21139,py=20664,er=0,eb=0",
-        "order": 1,
-    },
-    {
-        "match_text": r"Main Carrier Types:\s*Container Shipping",
-        "w_px": 410, "h_px": 190,
-        "spec": "anchor:cx=920115,cy=425450,relH=column,offH=663436,relV=paragraph,offV=100932,wrap=wrapTight,behind=1,px=21168,py=21278,er=0,eb=6350",
-        "order": 2,
-    },
-    {
-        "match_text": r"Baltic Dry Index \(BDI\)",
-        "w_px": 638, "h_px": 300,
-        "spec": "anchor:cx=1283335,cy=603250,relH=column,offH=2674,relV=paragraph,offV=807586,wrap=wrapTight,behind=1,px=21376,py=21373,er=0,eb=6350",
-        "order": 1,
-    },
-    {
-        "match_text": r"Baltic Dry Index \(BDI\)",
-        "w_px": 482, "h_px": 320,
-        "spec": "anchor:cx=659130,cy=436880,relH=column,offH=3175,relV=paragraph,offV=3810,wrap=wrapTight,behind=1,px=21225,py=20721,er=1270,eb=0",
-        "order": 2,
-    },
-    {
-        "match_text": r"Shenzhen:\s*deep water",
-        "w_px": 434, "h_px": 428,
-        "spec": "anchor:cx=611505,cy=603250,relH=column,offH=1289685,relV=paragraph,offV=5715,wrap=wrapTight,behind=1,px=21084,py=21373,er=0,eb=6350",
-    },
-    {
-        "match_text": r"Procurement Process Flow",
-        "w_px": 570, "h_px": 468,
-        "spec": "anchor:cx=847090,cy=773430,relH=column,offH=1618320,relV=paragraph,offV=5033,wrap=wrapTight,behind=1,px=21373,py=21281,er=3810,eb=1270",
-    },
-    {
-        "match_text": r"Kraljic Portfolio Purchasing Model",
-        "w_px": 1744, "h_px": 868,
-        "spec": "anchor:cx=2444750,cy=876935,relH=column,offH=16510,relV=paragraph,offV=89535,wrap=wrapTight,behind=1,px=21544,py=21272,er=6350,eb=0",
-    },
-    {
-        "match_text": r"Stationary Data \(No Trend\)",
-        "w_px": 1378, "h_px": 250,
-        "spec": "anchor:cx=1266825,cy=228600,relH=column,offH=1226820,relV=paragraph,offV=554355,wrap=wrapTight,behind=1,px=21438,py=20400,er=3175,eb=0",
-        "order": 1,
-    },
-    {
-        "match_text": r"Stationary Data \(No Trend\)",
-        "w_px": 1126, "h_px": 178,
-        "spec": "anchor:cx=1266825,cy=200025,relH=column,offH=1227455,relV=paragraph,offV=356870,wrap=wrapTight,behind=1,px=21438,py=20571,er=3175,eb=3175",
-        "order": 2,
-    },
-    {
-        "match_text": r"Stationary Data \(No Trend\)",
-        "w_px": 594, "h_px": 88,
-        "spec": "anchor:cx=1162685,cy=171450,relH=column,offH=1248410,relV=paragraph,offV=187325,wrap=wrapTight,behind=1,px=21470,py=20800,er=5715,eb=6350",
-        "order": 3,
-    },
-    {
-        "match_text": r"Stationary Data \(No Trend\)",
-        "w_px": 1392, "h_px": 194,
-        "spec": "anchor:cx=1233805,cy=171450,relH=column,offH=14605,relV=paragraph,offV=187325,wrap=wrapTight,behind=1,px=21344,py=20800,er=0,eb=6350",
-        "order": 4,
-    },
-    {
-        "match_text": r"Revenue Management",
-        "w_px": 1146, "h_px": 186,
-        "spec": "anchor:cx=1227455,cy=198755,relH=column,offH=19467,relV=paragraph,offV=182228,wrap=wrapTight,behind=1,px=21455,py=20703,er=4445,eb=4445",
-    },
-    {
-        "match_text": r"effectively manage supply chain risks",
-        "w_px": 296, "h_px": 282,
-        "spec": "anchor:cx=283210,cy=269875,relH=column,offH=-426031,relV=paragraph,offV=121420,wrap=wrapTight,behind=1,px=20341,py=20329,er=0,eb=0",
-    },
-    {
-        "match_text": r"customer-centric \(dedicated teams",
-        "w_px": 882, "h_px": 758,
-        "spec": "anchor:cx=1044575,cy=897890,relH=column,offH=-8255,relV=paragraph,offV=179705,wrap=wrapTight,behind=1,px=21272,py=21386,er=0,eb=3810",
-    },
-    {
-        "match_text": r"Soft 3 Dollars",
-        "w_px": 486, "h_px": 286,
-        "spec": "anchor:cx=884555,cy=520065,relH=column,offH=1703705,relV=paragraph,offV=379730,wrap=wrapTight,behind=1,px=21398,py=21099,er=4445,eb=635",
-    },
-]
+def classify_image_for_manifest(img_path: Path) -> dict:
+    """Return pixel dimensions, aspect ratio, and recommended shorthand spec for a loose image."""
+    w_px, h_px = get_image_dimensions(img_path)
+    aspect = round(float(h_px) / float(max(1, w_px)), 3)
+    if aspect < 0.25:
+        shape = "wide_formula_strip"
+        suggested_spec = "right-42"
+    elif w_px >= 1000 and aspect >= 0.35:
+        shape = "wide_diagram"
+        suggested_spec = "full"
+    elif aspect >= 0.75:
+        shape = "square_or_tall_chart"
+        suggested_spec = "right-32"
+    else:
+        shape = "compact_figure"
+        suggested_spec = "right-38"
+    return {
+        "image": img_path.name,
+        "asset_path": f"assets/{img_path.name}",
+        "width_px": w_px,
+        "height_px": h_px,
+        "aspect_ratio": aspect,
+        "shape": shape,
+        "suggested_spec": suggested_spec,
+    }
+
+
+def _build_tags_from_map_entry(entry: dict) -> str:
+    """Convert an image-map entry into one or more Markdown image tags ![](assets/name#spec)."""
+    default_spec = entry.get("spec", "right-38")
+    tags = []
+    if "images" in entry and isinstance(entry["images"], list):
+        for item in entry["images"]:
+            if isinstance(item, dict):
+                im_name = item["image"]
+                im_spec = item.get("spec", default_spec)
+                tags.append(f"![](assets/{im_name}#{im_spec})")
+            else:
+                tags.append(f"![](assets/{item}#{default_spec})")
+    elif "image" in entry:
+        img_val = entry["image"]
+        if isinstance(img_val, list):
+            for im_name in img_val:
+                tags.append(f"![](assets/{im_name}#{default_spec})")
+        else:
+            tags.append(f"![](assets/{img_val}#{default_spec})")
+    return " ".join(tags)
 
 
 def ingest_folder_to_draft(text_md_path: Path, images_dir: Path, output_dir: Path, image_map_path: Path = None) -> dict:
-    """Combine text.md + external loose_images/ into draft.md + assets/."""
+    """
+    Combine text.md + external loose_images/ into draft.md + assets/.
+    - Copies all images into assets/ and returns an image manifest with dimensions & suggested specs.
+    - When --image-map is provided, supports both attaching to existing lines ("position": "prepend"|"append")
+      and inserting new standalone or text-bearing lines ("position": "insert_after"|"insert_before"|"append_eof",
+      with optional "text" and single "image" or multi-image "images" list).
+    """
     output_dir.mkdir(parents=True, exist_ok=True)
     assets_dir = output_dir / "assets"
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -548,59 +497,76 @@ def ingest_folder_to_draft(text_md_path: Path, images_dir: Path, output_dir: Pat
         [p for p in images_dir.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg")]
     )
 
+    manifest = []
     for p in img_files:
         shutil.copy2(p, assets_dir / p.name)
+        manifest.append(classify_image_for_manifest(p))
 
     placed_count = 0
+    unmatched_mappings = []
+    placed_image_names = set()
+
     if image_map_path and image_map_path.exists():
-        # Explicit mapping provided by agent/user: [{"image": "foo.png", "match": "regex", "spec": "right-40"}]
         mappings = json.loads(image_map_path.read_text(encoding="utf-8"))
         for m in mappings:
-            img_name = m["image"]
-            regex = m["match"]
-            spec = m.get("spec", "right-40")
-            tag = f"![](assets/{img_name}#{spec})"
-            for idx, line in enumerate(lines):
-                if re.search(regex, line, re.IGNORECASE):
-                    lines[idx] = f"{tag} {line}"
-                    placed_count += 1
-                    break
-    else:
-        # Automatic visual dimension & aspect-ratio matcher
-        unmatched_imgs = list(img_files)
-        line_tags = {i: [] for i in range(len(lines))}
+            tag_str = _build_tags_from_map_entry(m)
+            if not tag_str:
+                continue
+            n_imgs_in_entry = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", tag_str))
+            for im_match in re.findall(r"assets/([^)#]+)", tag_str):
+                placed_image_names.add(im_match)
 
-        for rule in BUILTIN_VISUAL_SIGNATURES:
-            best_img = None
-            best_dist = 999999
-            for img_p in unmatched_imgs:
-                w, h = get_image_dimensions(img_p)
-                dist = abs(w - rule["w_px"]) + abs(h - rule["h_px"])
-                if dist < best_dist and dist <= 15:
-                    best_dist = dist
-                    best_img = img_p
-            if best_img is not None:
+            pos = m.get("position", "prepend").lower()
+            extra_text = m.get("text", "").strip()
+            new_line_content = f"{tag_str} {extra_text}".strip() if extra_text else tag_str
+            regex = m.get("match", "")
+
+            if pos in ("append_eof", "eof") or not regex:
+                lines.append(new_line_content)
+                placed_count += n_imgs_in_entry
+                continue
+
+            matched = False
+            for idx, line in enumerate(lines):
+                clean_l = strip_md_formatting(line)
+                if re.search(regex, line, re.IGNORECASE) or re.search(regex, clean_l, re.IGNORECASE):
+                    if pos == "insert_after":
+                        lines.insert(idx + 1, new_line_content)
+                    elif pos == "insert_before":
+                        lines.insert(idx, new_line_content)
+                    elif pos == "append":
+                        lines[idx] = f"{line} {new_line_content}".strip()
+                    else:  # "prepend" (default)
+                        if extra_text and extra_text not in line:
+                            lines[idx] = f"{tag_str} {line} {extra_text}".strip()
+                        else:
+                            lines[idx] = f"{tag_str} {line}".strip()
+                    placed_count += n_imgs_in_entry
+                    matched = True
+                    break
+
+            if not matched and m.get("fallback_match"):
+                fb_regex = m["fallback_match"]
                 for idx, line in enumerate(lines):
                     clean_l = strip_md_formatting(line)
-                    if re.search(rule["match_text"], clean_l, re.IGNORECASE):
-                        line_tags[idx].append((rule.get("order", 1), f"![](assets/{best_img.name}#{rule['spec']})"))
-                        unmatched_imgs.remove(best_img)
-                        placed_count += 1
+                    if re.search(fb_regex, line, re.IGNORECASE) or re.search(fb_regex, clean_l, re.IGNORECASE):
+                        if pos == "insert_before":
+                            lines.insert(idx, new_line_content)
+                        else:
+                            lines.insert(idx + 1, new_line_content)
+                        placed_count += n_imgs_in_entry
+                        matched = True
                         break
 
-        # Any remaining unmatched images get placed evenly at section headings with #right-40
-        if unmatched_imgs:
-            sec_indices = [i for i, l in enumerate(lines) if l.startswith("## ") or l.startswith("# ")]
-            for k, img_p in enumerate(unmatched_imgs):
-                target_idx = sec_indices[min(k, len(sec_indices) - 1)] if sec_indices else 0
-                line_tags[target_idx].append((99, f"![](assets/{img_p.name}#right-40)"))
-                placed_count += 1
+            if not matched:
+                unmatched_mappings.append(m)
 
-        for idx, tags_list in line_tags.items():
-            if tags_list:
-                tags_list.sort(key=lambda x: x[0])
-                prefix = " ".join(t[1] for t in tags_list)
-                lines[idx] = f"{prefix} {lines[idx]}".strip()
+    # Also detect any images already referenced in text.md / draft.md
+    joined_draft = "\n".join(lines)
+    for im_match in re.findall(r"assets/([^)#\s]+)", joined_draft):
+        placed_image_names.add(im_match)
+
+    unplaced_manifest = [item for item in manifest if item["image"] not in placed_image_names]
 
     draft_path = output_dir / "draft.md"
     draft_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -608,7 +574,13 @@ def ingest_folder_to_draft(text_md_path: Path, images_dir: Path, output_dir: Pat
         "draft_path": str(draft_path),
         "assets_dir": str(assets_dir),
         "total_loose_images": len(img_files),
-        "placed_images": placed_count,
+        "placed_images": len(placed_image_names),
+        "placed_tag_instances": placed_count,
+        "unmatched_mappings": unmatched_mappings,
+        "unplaced_images": len(unplaced_manifest),
+        "unplaced_images_count": len(unplaced_manifest),
+        "unplaced_images_manifest": unplaced_manifest,
+        "all_images_manifest": manifest,
     }
 
 
@@ -830,21 +802,69 @@ def apply_pass1_light_condense(md_text: str) -> tuple:
 
 
 def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
-    """Apply Tier-2 abbreviations safely to Markdown text (protecting image paths & first definitions where marked)."""
+    """
+    Apply Tier-2 abbreviations safely to Markdown text:
+    - Protects image paths and table separator/comment lines.
+    - Protects both forward definitions ("Full Term (ABBR)", "Full Term (++ABBR++)")
+      and reverse definitions ("ABBR (Full Term)", "++**3PL**++ (Third-Party Logistics)")
+      using longest-first placeholder shielding so shorter rules (e.g. "Supply Chain" -> "SC")
+      never corrupt longer defined terms ("Supply Chain Management (SCM)").
+    """
     out_lines = []
     replacements = 0
-    # Sort longest phrases first
     sorted_pairs = sorted(abbr_map.items(), key=lambda x: len(x[0]), reverse=True)
+    opt_fmt = r"(?:\+\+\*\*|\*\*\+\+|\+\+|\*\*\*|\*\*|__|\[blue-b:|\[orange:|\])*"
+
     for line in md_text.splitlines():
         if line.strip().startswith("<!--") or line.strip().startswith("| ---"):
             out_lines.append(line)
             continue
         imgs, txt = split_md_images_and_text(line)
+        shields = {}
+        shield_idx = 0
+
+        def _shield_match(m):
+            nonlocal shield_idx
+            token = f"\x00DEF_{shield_idx}\x00"
+            shield_idx += 1
+            shields[token] = m.group(0)
+            return token
+
+        # Phase A: Shield forward and reverse definitions (longest full_term first)
         for full_term, short_term in sorted_pairs:
-            # Avoid replacing if followed immediately by "(SCM)" etc.
-            pattern = re.compile(rf"\b{re.escape(full_term)}\b(?!\s*\({re.escape(short_term)}\))")
-            txt, n = pattern.subn(short_term, txt)
-            replacements += n
+            fwd_pat = re.compile(
+                rf"{opt_fmt}\b{re.escape(full_term)}\b{opt_fmt}\s*\(\s*{opt_fmt}{re.escape(short_term)}{opt_fmt}\s*\)",
+                re.IGNORECASE,
+            )
+            txt = fwd_pat.sub(_shield_match, txt)
+            rev_pat = re.compile(
+                rf"{opt_fmt}\b{re.escape(short_term)}\b{opt_fmt}\s*\(\s*{opt_fmt}{re.escape(full_term)}{opt_fmt}\s*\)",
+                re.IGNORECASE,
+            )
+            txt = rev_pat.sub(_shield_match, txt)
+
+        # Phase B: Replace remaining standalone occurrences using placeholders so shorter rules never re-match
+        rep_tokens = {}
+        rep_idx = 0
+        for full_term, short_term in sorted_pairs:
+            pat = re.compile(rf"\b{re.escape(full_term)}\b")
+
+            def _rep_match(m):
+                nonlocal rep_idx, replacements
+                token = f"\x00REP_{rep_idx}\x00"
+                rep_idx += 1
+                rep_tokens[token] = short_term
+                replacements += 1
+                return token
+
+            txt = pat.sub(_rep_match, txt)
+
+        # Phase C: Restore replacement tokens and definition shields
+        for token, val in rep_tokens.items():
+            txt = txt.replace(token, val)
+        for token, val in shields.items():
+            txt = txt.replace(token, val)
+
         if imgs:
             out_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
         else:
@@ -853,10 +873,10 @@ def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
 
 
 def propose_tier2_abbreviations(md_text: str) -> list:
-    """Scan draft.md for candidate Tier-2 abbreviations and count occurrences."""
+    """Scan draft.md for candidate Tier-2 abbreviations and count replaceable (non-definition) occurrences."""
     proposals = []
     for full_term, short_term in DEFAULT_TIER2_ABBRS.items():
-        count = len(re.findall(rf"\b{re.escape(full_term)}\b", md_text))
+        _, count = apply_abbreviations_to_md(md_text, {full_term: short_term})
         if count > 0:
             saved_chars = count * (len(full_term) - len(short_term))
             proposals.append({
@@ -870,11 +890,35 @@ def propose_tier2_abbreviations(md_text: str) -> list:
 
 
 # ============================================================================
-# 5. ESTIMATE (Page, Column, Line, Image & Orphan-Tail Budget Calculator)
+# 5. ESTIMATE & SHORTHAND IMAGE LAYOUT RESOLVER (Anti-Gap / Anti-Pinch Engine)
 # ============================================================================
 
+def _calc_wrap_poly_bounds(cx: int, cy: int) -> tuple:
+    default_px = max(19500, int(21600 * max(1, cx - 12700) / max(1, cx)))
+    default_py = max(19500, int(21600 * max(1, cy - 12700) / max(1, cy)))
+    return default_px, default_py
+
+
+def format_parsed_image_to_tag(pi: dict) -> str:
+    """Serialize a parsed/resolved image dict back to a Markdown ![](path#...) tag."""
+    rel_path = pi["rel_path"]
+    sh_flag = ",shorthand=1" if pi.get("shorthand") else ""
+    if pi["mode"] == "inline":
+        return f"![]({rel_path}#inline:cx={int(pi['cx'])},cy={int(pi['cy'])}{sh_flag})"
+    px, py = _calc_wrap_poly_bounds(int(pi["cx"]), int(pi["cy"]))
+    px = pi.get("px", px)
+    py = pi.get("py", py)
+    return (
+        f"![]({rel_path}#anchor:cx={int(pi['cx'])},cy={int(pi['cy'])},"
+        f"relH={pi.get('relH', 'column')},offH={int(pi.get('offH', 0))},"
+        f"relV={pi.get('relV', 'paragraph')},offV={int(pi.get('offV', 0))},"
+        f"wrap={pi.get('wrap', 'wrapTight')},behind={pi.get('behind', '1')},"
+        f"px={int(px)},py={int(py)},er={int(pi.get('er', 0))},eb={int(pi.get('eb', 0))}{sh_flag})"
+    )
+
+
 def parse_image_tag(tag_str: str, assets_base: Path):
-    """Parse ![](path#spec) into geometry and wrapping parameters."""
+    """Parse ![](path#spec) into geometry and wrapping parameters with aspect-aware caps for shorthand specs."""
     m = re.match(r"!\[([^\]]*)\]\(([^)#]+)(?:#([^)]+))?\)", tag_str.strip())
     if not m:
         return None
@@ -891,16 +935,21 @@ def parse_image_tag(tag_str: str, assets_base: Path):
                 kv[k.strip()] = v.strip()
         cx = int(kv.get("cx", 800000))
         cy = int(kv.get("cy", 400000))
-        default_px = max(19500, int(21600 * max(1, cx - 12700) / max(1, cx)))
-        default_py = max(19500, int(21600 * max(1, cy - 12700) / max(1, cy)))
+        default_px, default_py = _calc_wrap_poly_bounds(cx, cy)
+        is_sh = kv.get("shorthand") == "1"
+        offH_val = int(kv.get("offH", 0))
+        side_val = "right" if offH_val > (COL_W_EMU - cx) // 2 else "left"
         return {
             "mode": "anchor",
             "path": img_path,
             "rel_path": rel_path,
             "cx": cx,
             "cy": cy,
+            "w_px": w_px,
+            "h_px": h_px,
+            "aspect": aspect,
             "relH": kv.get("relH", "column"),
-            "offH": int(kv.get("offH", 0)),
+            "offH": offH_val,
             "relV": kv.get("relV", "paragraph"),
             "offV": int(kv.get("offV", 0)),
             "wrap": kv.get("wrap", "wrapTight"),
@@ -909,31 +958,68 @@ def parse_image_tag(tag_str: str, assets_base: Path):
             "py": int(kv.get("py", default_py)),
             "er": int(kv.get("er", 0)),
             "eb": int(kv.get("eb", 0)),
+            "shorthand": is_sh,
+            "side": side_val,
         }
     elif spec.startswith("inline:"):
         kv = dict(p.split("=", 1) for p in spec[len("inline:"):].split(",") if "=" in p)
+        cx = int(kv.get("cx", 800000))
+        cy = int(kv.get("cy", 400000))
         return {
             "mode": "inline",
             "path": img_path,
             "rel_path": rel_path,
-            "cx": int(kv.get("cx", 800000)),
-            "cy": int(kv.get("cy", 400000)),
+            "cx": cx,
+            "cy": cy,
+            "w_px": w_px,
+            "h_px": h_px,
+            "aspect": aspect,
+            "shorthand": True,
         }
     elif spec.startswith("right") or spec.startswith("left"):
         side = "right" if spec.startswith("right") else "left"
         pct_m = re.search(r"(\d+)", spec)
-        pct = int(pct_m.group(1)) if pct_m else 40
+        pct = int(pct_m.group(1)) if pct_m else 38
+        pct = max(12, min(48, pct))
         cx = int(COL_W_EMU * (pct / 100.0))
         cy = int(cx * aspect)
+
+        # Aspect-aware height caps so shorthand side floats never tower 9-11 lines high or choke column bottoms
+        if w_px <= 320 and h_px <= 320:
+            max_cy = 290000
+            max_cx = 340000
+            if cx > max_cx:
+                cx = max_cx
+                cy = int(cx * aspect)
+        elif aspect < 0.25:
+            # Wide formula strip on side
+            max_cy = 185000
+            max_cx = int(COL_W_EMU * 0.46)
+            if cx > max_cx:
+                cx = max_cx
+                cy = int(cx * aspect)
+        elif aspect >= 0.72:
+            # Square or portrait diagram/chart (e.g. Shenzhen 434x428, Procurement 570x468, SC model 882x758)
+            max_cy = 580000
+        else:
+            # Standard landscape chart/figure
+            max_cy = 480000
+
+        if cy > max_cy:
+            cy = max_cy
+            cx = min(int(COL_W_EMU * 0.48), max(260000, int(cy / max(0.05, aspect))))
+
         offH = COL_W_EMU - cx if side == "right" else 0
-        default_px = max(19500, int(21600 * max(1, cx - 12700) / max(1, cx)))
-        default_py = max(19500, int(21600 * max(1, cy - 12700) / max(1, cy)))
+        default_px, default_py = _calc_wrap_poly_bounds(cx, cy)
         return {
             "mode": "anchor",
             "path": img_path,
             "rel_path": rel_path,
             "cx": cx,
             "cy": cy,
+            "w_px": w_px,
+            "h_px": h_px,
+            "aspect": aspect,
             "relH": "column",
             "offH": offH,
             "relV": "paragraph",
@@ -944,23 +1030,31 @@ def parse_image_tag(tag_str: str, assets_base: Path):
             "py": default_py,
             "er": 0,
             "eb": 0,
+            "shorthand": True,
+            "side": side,
         }
     else:
         # Full width or #w<pct>
         pct_m = re.search(r"(\d+)", spec)
         pct = int(pct_m.group(1)) if pct_m else 100
-        cx = int(COL_W_EMU * (pct / 100.0))
+        cx = int(COL_W_EMU * (min(100, pct) / 100.0))
         cy = int(cx * aspect)
-        default_px = max(19500, int(21600 * max(1, cx - 12700) / max(1, cx)))
-        default_py = max(19500, int(21600 * max(1, cy - 12700) / max(1, cy)))
+        # Cap full-column diagram height to match MGT4270 sample Kraljic model (876,935 EMU = 9.86 lines)
+        max_full_cy = 220000 if aspect < 0.25 else 876935
+        if cy > max_full_cy:
+            cy = max_full_cy
+        default_px, default_py = _calc_wrap_poly_bounds(cx, cy)
         return {
             "mode": "anchor",
             "path": img_path,
             "rel_path": rel_path,
             "cx": cx,
             "cy": cy,
+            "w_px": w_px,
+            "h_px": h_px,
+            "aspect": aspect,
             "relH": "column",
-            "offH": 0,
+            "offH": 16510 if cx >= int(COL_W_EMU * 0.95) else 0,
             "relV": "paragraph",
             "offV": 5000,
             "wrap": "wrapTight",
@@ -969,7 +1063,240 @@ def parse_image_tag(tag_str: str, assets_base: Path):
             "py": default_py,
             "er": 0,
             "eb": 0,
+            "shorthand": True,
+            "side": "full",
         }
+
+
+def resolve_draft_layout_lines(raw_lines: list, assets_base: Path, preset: dict, resolved_lang: str) -> list:
+    """
+    Pre-process draft lines before estimation and .docx compilation to eliminate Word layout gaps:
+    1. Merge standalone shorthand #full image paragraphs onto an immediately preceding heading paragraph
+       with offV=89535 so the heading sits on Line 1 above the full-width diagram (matching MGT4270 sample P[102]).
+    2. Pair consecutive standalone #inline formula strips (aspect < 0.35) 2-per-row side-by-side so they do not
+       waste 4-6 separate full-column paragraphs.
+    3. Track active shorthand floating anchors across consecutive paragraphs to prevent Left+Right corridor pinching
+       (which forces Word to push text down and leave empty white gaps) and stagger overlapping same-side floats.
+    4. Clamp shorthand side-float vertical span before Markdown tables (<w:tbl>) so side floats do not push tables down.
+    """
+    cpl = preset["chars_per_full_line"]
+    line_h_emu = preset["line_dxa"] * 635.0
+
+    # Pass 1: Merge standalone shorthand #full onto preceding heading & pair consecutive standalone #inline formulas
+    stage1_lines = []
+    i = 0
+    while i < len(raw_lines):
+        line = raw_lines[i]
+        s = line.strip()
+        if not s or s.startswith("<!--") or s.startswith("|"):
+            stage1_lines.append(line)
+            i += 1
+            continue
+
+        imgs, txt = split_md_images_and_text(line)
+        if imgs and not txt.strip():
+            parsed_list = [parse_image_tag(t, assets_base) for t in imgs]
+            parsed_list = [p for p in parsed_list if p is not None]
+
+            # Case 1A: Standalone shorthand #full image right after a heading line without images
+            if (
+                len(parsed_list) == 1
+                and parsed_list[0].get("shorthand")
+                and parsed_list[0]["mode"] == "anchor"
+                and parsed_list[0]["cx"] >= int(COL_W_EMU * 0.75)
+                and stage1_lines
+            ):
+                prev_imgs, prev_txt = split_md_images_and_text(stage1_lines[-1])
+                if not prev_imgs and prev_txt.strip().startswith("#"):
+                    stage1_lines[-1] = f"{imgs[0]} {stage1_lines[-1].strip()}"
+                    i += 1
+                    continue
+
+            # Case 1B: Consecutive standalone #inline formula strips -> pair 2-per-row side-by-side
+            if (
+                len(parsed_list) == 1
+                and parsed_list[0]["mode"] == "inline"
+                and parsed_list[0].get("aspect", 1.0) < 0.35
+                and i + 1 < len(raw_lines)
+            ):
+                nxt_imgs, nxt_txt = split_md_images_and_text(raw_lines[i + 1])
+                if nxt_imgs and not nxt_txt.strip():
+                    nxt_parsed = [parse_image_tag(t, assets_base) for t in nxt_imgs]
+                    nxt_parsed = [p for p in nxt_parsed if p is not None]
+                    if len(nxt_parsed) == 1 and nxt_parsed[0]["mode"] == "inline" and nxt_parsed[0].get("aspect", 1.0) < 0.35:
+                        p1, p2 = parsed_list[0], nxt_parsed[0]
+                        target_cx = int(COL_W_EMU * 0.48)
+                        p1["cx"] = target_cx
+                        p1["cy"] = min(165000, int(target_cx * p1["aspect"]))
+                        p2["cx"] = target_cx
+                        p2["cy"] = min(165000, int(target_cx * p2["aspect"]))
+                        stage1_lines.append(f"{format_parsed_image_to_tag(p1)} {format_parsed_image_to_tag(p2)}")
+                        i += 2
+                        continue
+
+        stage1_lines.append(line)
+        i += 1
+
+    # Helper to estimate wrapped text lines between paragraph idx and next Markdown table
+    def _avail_emu_before_next_table(start_idx: int):
+        acc_lines = 0.0
+        for j in range(start_idx, min(len(stage1_lines), start_idx + 10)):
+            sj = stage1_lines[j].strip()
+            if sj.startswith("<!--"):
+                continue
+            if sj.startswith("|") and sj.endswith("|"):
+                return max(1.0, acc_lines) * line_h_emu
+            _, tj = split_md_images_and_text(stage1_lines[j])
+            clean_j = strip_md_formatting(tj).strip()
+            if clean_j:
+                c_len = effective_char_len(clean_j, resolved_lang)
+                acc_lines += max(1.0, math.ceil(c_len / (cpl * 0.65)))
+            else:
+                acc_lines += 1.0
+        return None
+
+    # Pass 2: Active Float Tracking across consecutive paragraphs
+    resolved_lines = []
+    active_rem_emu = 0.0
+    active_side = "right"
+    active_width_ratio = 0.0
+
+    for idx, line in enumerate(stage1_lines):
+        s = line.strip()
+        if not s or s.startswith("<!--"):
+            resolved_lines.append(line)
+            continue
+        if s.startswith("|") and s.endswith("|"):
+            # Tables reset active floating corridor
+            active_rem_emu = 0.0
+            active_width_ratio = 0.0
+            resolved_lines.append(line)
+            continue
+
+        imgs, txt = split_md_images_and_text(line)
+        clean_txt = strip_md_formatting(txt).strip()
+        eff_cpl = cpl * (1.0 - active_width_ratio - 0.05) if active_rem_emu > 25000 else cpl
+        est_txt_lines = max(1, math.ceil(effective_char_len(clean_txt, resolved_lang) / max(16.0, eff_cpl))) if clean_txt else 0
+
+        if not imgs:
+            active_rem_emu = max(0.0, active_rem_emu - max(1, est_txt_lines) * line_h_emu)
+            if active_rem_emu <= 0:
+                active_width_ratio = 0.0
+            resolved_lines.append(line)
+            continue
+
+        parsed_imgs = [parse_image_tag(t, assets_base) for t in imgs]
+        parsed_imgs = [pi for pi in parsed_imgs if pi is not None]
+
+        # If none of the images on this line are shorthand, preserve exact coordinates (e.g. Situation 1 extract-docx)
+        if not any(pi.get("shorthand") for pi in parsed_imgs):
+            max_v = 0
+            for pi in parsed_imgs:
+                if pi["mode"] == "anchor" and pi["cx"] < int(COL_W_EMU * 0.85):
+                    rel_v_off = max(0, pi.get("offV", 0)) if pi.get("relV", "paragraph") == "paragraph" else 0
+                    max_v = max(max_v, rel_v_off + pi["cy"])
+                    active_width_ratio = max(active_width_ratio, min(0.70, pi["cx"] / float(COL_W_EMU)))
+            if max_v > 0:
+                active_rem_emu = max(active_rem_emu, float(max_v))
+            active_rem_emu = max(0.0, active_rem_emu - max(1, est_txt_lines) * line_h_emu)
+            resolved_lines.append(line)
+            continue
+
+        avail_before_tbl = _avail_emu_before_next_table(idx)
+        inline_imgs = [pi for pi in parsed_imgs if pi["mode"] == "inline"]
+        full_imgs = [pi for pi in parsed_imgs if pi["mode"] == "anchor" and pi["cx"] >= int(COL_W_EMU * 0.75)]
+        side_imgs = [pi for pi in parsed_imgs if pi["mode"] == "anchor" and pi["cx"] < int(COL_W_EMU * 0.75)]
+
+        # 2A. Cap standalone single inline formula height so it stays compact
+        if len(inline_imgs) == 1 and not clean_txt and inline_imgs[0].get("aspect", 1.0) < 0.30:
+            pi = inline_imgs[0]
+            if pi["cy"] > 175000:
+                pi["cy"] = 175000
+                pi["cx"] = min(COL_W_EMU, int(pi["cy"] / max(0.05, pi["aspect"])))
+
+        # 2B. Shorthand #full image on a paragraph WITH text: set offV below the paragraph's text lines!
+        for pi in full_imgs:
+            if pi.get("shorthand"):
+                if clean_txt:
+                    # Place full-width diagram immediately below the heading/paragraph text (89,535 EMU per line)
+                    heading_lines = max(1, math.ceil(effective_char_len(clean_txt, resolved_lang) / cpl))
+                    pi["offV"] = int(heading_lines * 89535)
+                else:
+                    pi["offV"] = 5000
+                pi["px"], pi["py"] = _calc_wrap_poly_bounds(pi["cx"], pi["cy"])
+
+        # 2C. Shorthand side-wrapped images (#right-XX / #left-XX)
+        if len(side_imgs) == 2 and all(pi.get("shorthand") for pi in side_imgs):
+            # Two side images on the same paragraph (e.g. Main Carrier Types img_03 + img_04):
+            # Place side-by-side on the right starting below Line 1 (offV = 89535), matching MGT4270 sample P[73]!
+            p0, p1 = side_imgs[0], side_imgs[1]
+            max_pair_cy = 400000
+            for p_item in (p0, p1):
+                if p_item["cy"] > max_pair_cy:
+                    p_item["cy"] = max_pair_cy
+                    p_item["cx"] = int(p_item["cy"] / max(0.05, p_item["aspect"]))
+            total_pair_cx = p0["cx"] + p1["cx"] + 19050
+            max_pair_cx = int(COL_W_EMU * 0.64)
+            if total_pair_cx > max_pair_cx:
+                scale = float(max_pair_cx - 19050) / float(max(1, p0["cx"] + p1["cx"]))
+                for p_item in (p0, p1):
+                    p_item["cx"] = int(p_item["cx"] * scale)
+                    p_item["cy"] = int(p_item["cy"] * scale)
+            offV_base = 89535 if clean_txt else 5000
+            if active_rem_emu > offV_base:
+                offV_base = int(min(320000, active_rem_emu + 12700))
+            p0["offH"] = COL_W_EMU - p0["cx"]
+            p1["offH"] = max(0, p0["offH"] - p1["cx"] - 19050)
+            p0["offV"] = offV_base
+            p1["offV"] = offV_base
+            for p_item in (p0, p1):
+                p_item["px"], p_item["py"] = _calc_wrap_poly_bounds(p_item["cx"], p_item["cy"])
+            active_side = "right"
+            active_rem_emu = max(active_rem_emu, float(offV_base + max(p0["cy"], p1["cy"])))
+            active_width_ratio = (p0["cx"] + p1["cx"] + 19050) / float(COL_W_EMU)
+        elif side_imgs:
+            for pi in side_imgs:
+                if not pi.get("shorthand"):
+                    continue
+                if active_rem_emu > 25000:
+                    # Anti-Pinch: align to the same side as the currently active float so we never pinch left+right!
+                    side = active_side
+                    pi["side"] = side
+                    # Gently compact height when stacking multiple consecutive floats
+                    if active_rem_emu > 100000 and pi["cy"] > 220000:
+                        pi["cy"] = int(pi["cy"] * 0.84)
+                        pi["cx"] = int(pi["cx"] * 0.84)
+                    pi["offV"] = int(min(360000, active_rem_emu + 12700))
+                else:
+                    side = pi.get("side", "right")
+                    active_side = side
+                    pi["offV"] = 5000
+
+                # Pre-Table Clamp: prevent side float from hanging down into an upcoming <w:tbl>
+                if avail_before_tbl is not None and (pi["offV"] + pi["cy"]) > avail_before_tbl:
+                    pi["offV"] = max(5000, int(avail_before_tbl - pi["cy"]))
+                    if (pi["offV"] + pi["cy"]) > avail_before_tbl and avail_before_tbl >= 180000:
+                        new_cy = max(175000, int(avail_before_tbl - pi["offV"]))
+                        if new_cy < pi["cy"]:
+                            pi["cx"] = max(240000, int(pi["cx"] * (new_cy / float(pi["cy"]))))
+                            pi["cy"] = new_cy
+
+                pi["offH"] = (COL_W_EMU - pi["cx"]) if side == "right" else 0
+                pi["px"], pi["py"] = _calc_wrap_poly_bounds(pi["cx"], pi["cy"])
+                active_rem_emu = max(active_rem_emu, float(pi["offV"] + pi["cy"]))
+                active_width_ratio = max(active_width_ratio, pi["cx"] / float(COL_W_EMU))
+
+        # Recompute estimated wrapped text lines for this paragraph under updated float width
+        eff_cpl_now = cpl * (1.0 - active_width_ratio - 0.05) if active_rem_emu > 25000 else cpl
+        est_txt_lines_now = max(1, math.ceil(effective_char_len(clean_txt, resolved_lang) / max(16.0, eff_cpl_now))) if clean_txt else 1
+        active_rem_emu = max(0.0, active_rem_emu - est_txt_lines_now * line_h_emu)
+        if active_rem_emu <= 0:
+            active_width_ratio = 0.0
+
+        new_tags_prefix = " ".join(format_parsed_image_to_tag(pi) for pi in parsed_imgs)
+        resolved_lines.append(f"{new_tags_prefix} {txt}".strip() if txt.strip() else new_tags_prefix)
+
+    return resolved_lines
 
 
 def strip_md_formatting(text: str) -> str:
@@ -981,6 +1308,7 @@ def strip_md_formatting(text: str) -> str:
     s = re.sub(r"^-\s+", "1. ", s)
     s = re.sub(r"\*\*\*((?:(?!\*\*\*).)+)\*\*\*", r"\1", s)
     s = re.sub(r"\*\*((?:(?!\*\*).)+)\*\*", r"\1", s)
+    s = re.sub(r"\+\+((?:(?!\+\+).)+\+\+)", r"\1", s)
     s = re.sub(r"\+\+((?:(?!\+\+).)+)\+\+", r"\1", s)
     s = re.sub(r"__((?:(?!__).)+)__", r"\1", s)
     s = re.sub(r"~([^~]+)~", r"\1", s)
@@ -989,7 +1317,7 @@ def strip_md_formatting(text: str) -> str:
 
 
 def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto", target_pages: int = 1) -> dict:
-    """Simulate 4-column layout physics (including floating image carry-over wrapping & tables)."""
+    """Simulate 4-column layout physics (including resolved floating image carry-over wrapping & tables)."""
     resolved_lang = detect_language(md_text, lang)
     preset = PRESETS[resolved_lang]
     cpl = preset["chars_per_full_line"]
@@ -997,7 +1325,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     lines_per_col = preset["lines_per_col"]
     lines_per_page = lines_per_col * COLS_NUM
 
-    raw_lines = md_text.splitlines()
+    raw_lines = resolve_draft_layout_lines(md_text.splitlines(), assets_base, preset, resolved_lang)
     total_lines = 0.0
     float_rem_lines = 0.0
     float_width_ratio = 0.0
@@ -1023,6 +1351,13 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
 
         # Check Markdown table
         if stripped.startswith("|") and stripped.endswith("|"):
+            # Any active floating anchor hanging into a full-column table pushes the table down in Word
+            if float_rem_lines > 0:
+                total_lines += float_rem_lines
+                curr_section["lines"] += float_rem_lines
+                float_rem_lines = 0.0
+                float_width_ratio = 0.0
+
             total_tables += 1
             curr_section["tables"] += 1
             table_rows = []
@@ -1035,7 +1370,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
 
             if table_rows:
                 num_cols = max(len(r) for r in table_rows)
-                col_widths = curr_table_cols if (curr_table_cols and len(curr_table_cols) == num_cols) else [int(TABLE_TOTAL_W_DXA / num_cols)] * num_cols
+                col_widths = compute_table_col_widths(table_rows, curr_table_cols)
                 for r in table_rows:
                     max_c_lines = 1
                     for c_i, cell_txt in enumerate(r):
@@ -1060,7 +1395,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         if imgs:
             total_images += len(imgs)
             curr_section["images"] += len(imgs)
-            max_v_end = 0
+            max_cy = 0
             total_area = 0.0
             inline_group = []
             for tag in imgs:
@@ -1071,18 +1406,17 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                     inline_group.append(parsed)
                 else:
                     cx, cy = parsed["cx"], parsed["cy"]
-                    v_off = max(0, parsed.get("offV", 0))
-                    if cx > COL_W_EMU * 0.85:
+                    if cx >= COL_W_EMU * 0.75:
                         full_img_lines += cy / line_h_emu
                     else:
-                        max_v_end = max(max_v_end, v_off + cy)
+                        max_cy = max(max_cy, cy)
                         total_area += float(cx) * float(cy)
             if inline_group:
                 max_inline_cy = max(x["cy"] for x in inline_group)
                 full_img_lines += max_inline_cy / line_h_emu
-            if total_area > 0 and max_v_end > 0:
-                span_lines = max_v_end / line_h_emu
-                avg_w_ratio = min(0.75, (total_area / max_v_end) / float(COL_W_EMU))
+            if total_area > 0 and max_cy > 0:
+                span_lines = max_cy / line_h_emu
+                avg_w_ratio = min(0.75, (total_area / max_cy) / float(COL_W_EMU))
                 float_rem_lines = max(float_rem_lines, span_lines)
                 float_width_ratio = avg_w_ratio
 
@@ -1113,6 +1447,10 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         curr_section["lines"] += line_cost
         idx += 1
 
+    if float_rem_lines > 0:
+        total_lines += float_rem_lines
+        curr_section["lines"] += float_rem_lines
+
     if curr_section["lines"] > 0:
         sections.append(curr_section)
 
@@ -1120,6 +1458,14 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     est_pages = total_lines / lines_per_page
     target_lines = target_pages * lines_per_page
     delta_lines = total_lines - target_lines
+
+    # Strict page-fit status: never report FIT if est_pages > target_pages
+    if est_pages <= target_pages * 0.988:
+        fit_status = "FIT"
+    elif est_pages <= target_pages:
+        fit_status = "TIGHT_FIT"
+    else:
+        fit_status = "OVERFLOW"
 
     # Style & hierarchy diagnostics (referencing 2025fall MGT4270 final CP.docx baseline)
     body_para_count = 0
@@ -1166,7 +1512,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         "estimated_pages": round(est_pages, 3),
         "target_pages": target_pages,
         "delta_lines": round(delta_lines, 1),
-        "status": "FIT" if est_pages <= target_pages + 0.025 else "OVERFLOW",
+        "status": fit_status,
         "total_images": total_images,
         "total_tables": total_tables,
         "orphan_tail_count": len(orphan_tails),
@@ -1270,11 +1616,12 @@ def make_drawing_run(img_info: dict, rid: str, doc_pr_id: int, preset: dict):
         ET.SubElement(container, f"{{{NS['wp']}}}extent", {"cx": cx, "cy": cy})
         ET.SubElement(container, f"{{{NS['wp']}}}effectExtent", {"l": "0", "t": "0", "r": "0", "b": "0"})
     else:
+        dist_h = "57150" if img_info.get("shorthand") else "114300"
         container = ET.SubElement(drawing, f"{{{NS['wp']}}}anchor", {
             "distT": "0",
             "distB": "0",
-            "distL": "114300",
-            "distR": "114300",
+            "distL": dist_h,
+            "distR": dist_h,
             "simplePos": "0",
             "relativeHeight": str(251659264 + doc_pr_id * 1024),
             "behindDoc": str(img_info.get("behind", "1")),
@@ -1390,17 +1737,9 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
         # Use numId=15 from template (compact left=144 dxa, hanging=72 dxa list indent)
         numId.set(f"{{{NS['w']}}}val", "15")
 
-    spacing = ET.SubElement(pPr, f"{{{NS['w']}}}spacing")
-    if not in_table:
-        spacing.set(f"{{{NS['w']}}}after", "0")
-    spacing.set(f"{{{NS['w']}}}line", str(preset["line_dxa"]))
-    spacing.set(f"{{{NS['w']}}}lineRule", "exact")
-    pPr.append(make_rPr(preset))
-
-    # Add image drawing runs first
+    # Parse image drawing runs first so we know if <wp:inline> is present
     parsed_imgs = [parse_image_tag(tag, assets_base) for tag in imgs]
     parsed_imgs = [pi for pi in parsed_imgs if pi is not None]
-    # If multiple inline images are on the same line, auto-scale widths if their sum exceeds COL_W_EMU
     inline_imgs = [pi for pi in parsed_imgs if pi["mode"] == "inline"]
     if len(inline_imgs) > 1:
         total_cx = sum(pi["cx"] for pi in inline_imgs)
@@ -1409,6 +1748,14 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
             for pi in inline_imgs:
                 pi["cx"] = int(pi["cx"] * ratio)
                 pi["cy"] = int(pi["cy"] * ratio)
+
+    spacing = ET.SubElement(pPr, f"{{{NS['w']}}}spacing")
+    if not in_table:
+        spacing.set(f"{{{NS['w']}}}after", "0")
+    spacing.set(f"{{{NS['w']}}}line", str(preset["line_dxa"]))
+    # Never use lineRule="exact" on paragraphs containing <wp:inline> drawings, as Word clips inline images to 7pt!
+    spacing.set(f"{{{NS['w']}}}lineRule", "auto" if inline_imgs else "exact")
+    pPr.append(make_rPr(preset))
 
     for pi in parsed_imgs:
         rid, doc_pr_id = register_image_fn(pi["path"])
@@ -1534,7 +1881,7 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
         image_registry[key] = (rid, media_name, img_path)
         return rid, doc_pr_id
 
-    raw_lines = md_text.splitlines()
+    raw_lines = resolve_draft_layout_lines(md_text.splitlines(), assets_base, preset, resolved_lang)
     idx = 0
     curr_table_cols = None
     while idx < len(raw_lines):

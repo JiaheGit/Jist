@@ -5,13 +5,17 @@ description: Sub-skill 3 — Compile a finalized cheat sheet draft (draft.md + a
 
 # Sub-Skill 3: Word (`.docx`) Cheat Sheet Compiler (`cheatsheet-build`)
 
-Use this sub-skill once the content and length of `draft.md` are finalized to generate the Microsoft Word `.docx` file in the user's current working directory (`pwd`).
+Use this sub-skill once the content, Level-2 abbreviations, and target page budget of `draft.md` have been confirmed with the user to generate the Microsoft Word `.docx` file in the user's current working directory (`pwd`).
 
 ## Workflow
 1. **Compile `.docx`**:
    ```bash
    python3 "../exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
    ```
+   - During `build`, `resolve_draft_layout_lines` automatically resolves shorthand image tags (`#full`, `#right-XX`, `#left-XX`, `#inline`):
+     - Merges standalone `#full` diagrams onto preceding short headings, caps `cy <= 876,935 EMU`, and sets `offV = heading_lines * 89535` so diagrams sit cleanly below heading text.
+     - Pairs 2 shorthand side floats on the same paragraph side-by-side on the right (`offV = 89535`), aligns consecutive overlapping side floats to the same side (`active_side`) so left+right pinches never happen, and clamps side floats above `<w:tbl>` tables.
+     - Pairs consecutive standalone narrow `#inline` formula strips 2-per-row and sets `w:lineRule="auto"` on inline-image paragraphs so Word never clips them.
 2. **Verify Output Integrity & Style**:
    ```bash
    python3 "../exam-cheatsheet/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
