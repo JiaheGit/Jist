@@ -1,6 +1,6 @@
 # CHEATSHEET.md — Design System & Markdown Grammar Reference
 
-This document defines the exact OpenXML design tokens for the 4-column A4 Landscape cheat sheet template (`ZG0002 cheat_sheet sample/2025fall MGT4270 final CP.docx`) and the Markdown syntax used in `draft.md`.
+This document defines the exact OpenXML design tokens for the 4-column A4 Landscape cheat sheet reference sheet (`2025fall MGT4270 final CP.docx`) and the Markdown syntax used in `draft.md`.
 
 ---
 
@@ -41,13 +41,16 @@ This document defines the exact OpenXML design tokens for the 4-column A4 Landsc
 | **3. Concept Header (Inline)** | Blue `#215E99` Bold + Black Body | `## Header:: Body text` or `[blue-b:Header]` | `## SC Definition: ::System of organizations, people...` |
 | **4. Small Definition / Aspect Cue** | **Orange `#E97132` Bold + Italic** (`<w:b/><w:i/>`) | `***Term***: Body` (or `**Term**`) | `***5Rs of SCM*** Right Product; cost; time; condition; quantity`<br>`***Intermodal Transportation***: The use of ++two or more modes++...`<br>`***Definition***: regional integration of 9 mainland cities...` |
 | **5. Sub-Item Term / Exam Takeaway** | **Blue `#215E99` Underlined** (`<w:u w:val="single"/>`) | `++term or takeaway++` (or `++**Model**++`) | `1. ++Carrying Cost++: ... 2. ++Order/Setup Cost++: ...`<br>`align with ++company's competitive strategy++`<br>`With uncertainty – ++**News vendor model**++` |
-| **6. Subscript / Superscript** | `w:vertAlign="subscript"` / `"superscript"` | `~sub~` / `^sup^` | `F~n~: shipping rate; S^2^: variance` |
+| **6. Subscript / Superscript** | `w:vertAlign="subscript"` / `"superscript"` | `~sub~` / `^sup^` (no spaces inside) | `F~n~: shipping rate; S^2^: variance` |
+| **7. Literal text** | Plain run, no styling | `` `code span` `` or backslash escape `\+ \* \_ \~ \^` | `` `__init__` ``, `` `SELECT **` `` |
+
+**Parsing notes:** blank lines are ignored (they never become empty Word lines); `###`+ headings render like `##`; a marker that directly follows a letter or digit is literal, so `C++`, `2**10` and `x~1` need no escaping, but snake_case like `__init__` must go in backticks.
 
 ---
 
 ## 4. Strict Style Rules from the Reference Sample (`2025fall MGT4270 final CP.docx`)
 
-### Rule A: NO Bullet Walls (`<= 5%` Bullets; `98%` Flush-Left / Inline Packed / Tables)
+### Rule A: NO Bullet Walls (`<= 8%` Bullets; `98%` Flush-Left / Inline Packed / Tables)
 In the reference sample (`2025fall MGT4270 final CP.docx`), only **3 out of 160 body paragraphs (`1.9%`)** use Word bullet points (`- ` / `ListParagraph`). **98.1%** of paragraphs are flush-left with zero left indentation.
 - **Why**: Word bullets (`ListParagraph`) indent lines by `144 dxa` and force every short item onto a separate line, wasting vertical space and creating a monotonous "bullet wall".
 - **What to use instead of `- ` bullet lists**:

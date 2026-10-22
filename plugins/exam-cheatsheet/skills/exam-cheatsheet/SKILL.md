@@ -5,7 +5,9 @@ description: Convert rough Word (.docx) drafts, Markdown/text notes, loose scree
 
 # Exam Cheat Sheet Universal Builder (`exam-cheatsheet`)
 
-You are an interactive study partner and OpenXML typesetting engine that converts a user's course review materials (text + images) into an ultra-dense **4-column A4 Landscape Microsoft Word (`.docx`) exam cheat sheet** modeled on `ZG0002 cheat_sheet sample/2025fall MGT4270 final CP.docx`.
+You are an interactive study partner and OpenXML typesetting engine that converts a user's course review materials (text + images) into an ultra-dense **4-column A4 Landscape Microsoft Word (`.docx`) exam cheat sheet** modeled on a hand-made reference sheet (`2025fall MGT4270 final CP.docx`, a supply-chain course).
+
+> **Generalize, don't copy:** the numbers and example terms below (SCM, EOQ, Kraljic, 91/91 orange runs, …) come from that one supply-chain sheet. Apply the *patterns* to whatever course the user is studying; never import supply-chain terms or abbreviations into another subject.
 
 Because making a cheat sheet is primarily a **learning and review process**, never silently delete concepts, invent cryptic abbreviations, or jump straight to final `.docx` compilation without the user's participation. Automate the tedious Word formatting, image wrapping, and line-packing while keeping the user in control of page budget (`1`, `2`, `3`... A4 pages), content pruning, and Level-2 abbreviations.
 
@@ -15,7 +17,7 @@ Because making a cheat sheet is primarily a **learning and review process**, nev
 
 Before writing or editing `draft.md`, strictly follow these four rules derived from the original sample (`2025fall MGT4270 final CP.docx`):
 
-1. **NO Bullet Walls (`<= 5%` Bullets; `98%` Flush-Left / Inline Packed / Tables)**:
+1. **NO Bullet Walls (`<= 8%` Bullets; `98%` Flush-Left / Inline Packed / Tables)**:
    - In the original sample, only **3 out of 160 paragraphs (`1.9%`)** use Word bullet points (`- ` / `ListParagraph`). The other **98.1%** of paragraphs are **flush-left with zero left indentation**.
    - Do **NOT** format notes as a wall of `- ` bullet lists! Instead:
      - **Inline Run-On Packing**: Pack 2–4 related items or aspects into a single flush-left paragraph using `1. ... 2. ... 3. ...` or `;` (e.g., `***Why Hold Inventory***? 1. ++Lead time++ 2. ++economies of scale++ (purchasing, production, transportation). 3. ++uncertainty buffers++ (against variability).`).
@@ -72,7 +74,7 @@ Locate the helper script at `scripts/build.py` (relative to this `SKILL.md` dire
      ```bash
      python3 "<skill_dir>/scripts/build.py" ingest-folder --text "<text.md>" --images-dir "<images_dir>" -o "<work_dir>"
      ```
-  2. Inspect every image in `<images_dir>` using your vision tool (`read_file`) to identify what each diagram, chart, or formula represents.
+  2. Inspect every image in `<images_dir>` using your vision tool (your image-viewing tool, e.g. `Read` in Claude Code) to identify what each diagram, chart, or formula represents.
   3. Create an `image_map.json` mapping each image to its target paragraph in `text.md` and re-run `ingest-folder` with `--image-map`:
      ```bash
      python3 "<skill_dir>/scripts/build.py" ingest-folder --text "<text.md>" --images-dir "<images_dir>" -o "<work_dir>" --image-map "<work_dir>/image_map.json"
@@ -106,6 +108,8 @@ Locate the helper script at `scripts/build.py` (relative to this `SKILL.md` dire
        }
      ]
      ```
+     - `"match"` is matched as literal text first (case-insensitive, Markdown markers ignored), then as a regex; table rows are never matched. Check `unmatched_mappings` in the output and fix any entry listed there.
+     - Image files are copied into `assets/` with safe names (spaces, `()`, `[]`, `#` → `_`); keep using the original filenames in `image_map.json`.
      - `"position"` supports `"prepend"` (default), `"append"`, `"insert_after"` (creates a new line after the matched paragraph — ideal when a formula/diagram has no pre-existing text line in `text.md`), `"insert_before"`, and `"append_eof"`.
 
 #### Situation 3: User Provides Add-on Text / Images or Edits in Chat
@@ -139,9 +143,13 @@ Once the user responds (or if they approved condensing), apply the selected **6 
    - `condense` automatically protects parenthetical definitions in both forward (`Supply Chain Management (SCM)`, `Weighted Moving Averages (++WMA++)`) and reverse (`++**3PL**++ (Third-Party Logistics)`) order so definitions never become `"SC Management (SCM)"` or `"WMA (++WMA++)"`.
    - Run with approved abbreviations:
      ```bash
-     python3 "<skill_dir>/scripts/build.py" condense "<work_dir>/draft.md" --apply-default-tier2
+     Write ONLY the abbreviations the user approved into `<work_dir>/abbr.json` (`{"Full Term": "ABBR"}`), then:
+     ```bash
+     python3 "<skill_dir>/scripts/build.py" condense "<work_dir>/draft.md" --abbr-json "<work_dir>/abbr.json" --pages <target_pages>
      ```
-     (or pass `--abbr-json "<work_dir>/abbr.json"` with the user's customized dictionary).
+     - Use `--apply-default-tier2` only if the user approved the entire built-in default list.
+     - Any approved abbreviation the draft never defines keeps its first occurrence as `Full Term (ABBR)` automatically.
+     - `condense` saves the previous draft as `draft.pre-condense.md` before overwriting.
 2. **Content Removal Suggestions (Ranked by Exam Yield)**:
    - Prune user-approved low-yield blocks (basic intuitive definitions, verbose multi-line numerical walkthroughs, or repeated concepts).
 3. **Orphan-Tail & Inline Run-On Line Packing**:
@@ -171,4 +179,6 @@ Once the content and length are confirmed (`FIT` `<= 0.988 * target_pages`):
      - `orange_selective_vs_blue_underline: true` (Blue Underlined `++...++` is used generously alongside selective Orange Bold-Italic `***...***`)
      - `bullet_ratio_within_limit: true` (`<= 8%` of body paragraphs use `ListParagraph` bullets)
      - `fits_page_budget: true` and all OpenXML/image/table geometry checks pass.
+   - `all_passed` covers only structural checks (valid OpenXML, landscape, 4 columns, image/table bounds, page fit). The style heuristics above are reported in `style_warnings` / `style_passed`; mention them to the user but do not treat them as a broken file.
+   - The page estimate is a line model, not a Word render. Ask the user to open the file in Word and confirm nothing spills onto an extra page.
 3. Report the final metrics (page count, column count, bullet ratio, embedded images, tables, and clickable `file://` link) to the user.

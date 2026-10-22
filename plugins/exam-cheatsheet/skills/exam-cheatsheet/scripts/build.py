@@ -86,8 +86,6 @@ COLOR_ORANGE = "E97132"
 TIER1_VERBOSE_PHRASES = [
     (r"\bIt is important to note that\s+", ""),
     (r"\bit is important to note that\s+", ""),
-    (r"\bIn the context of supply chain management,\s*", ""),
-    (r"\bin the context of supply chain management,\s*", ""),
     (r"\bIt should be noted that\s+", ""),
     (r"\bPlease note that\s+", ""),
     (r"\bAs a matter of fact,\s+", ""),
@@ -102,10 +100,12 @@ TIER1_VERBOSE_PHRASES = [
     (r"\bFor example\b", "E.g."),
     (r"\bthat is to say\b", "i.e."),
     (r"\bversus\b", "vs."),
-    (r"\bVersus\b", "VS"),
-    (r"\bapproximately\b", "~"),
-    (r"\bgreater than\b", ">"),
-    (r"\bless than\b", "<"),
+    (r"\bVersus\b", "Vs."),
+    # "≈" not "~": a bare "~" collides with the ~subscript~ syntax ("~5 and ~10" became a subscript).
+    (r"\bapproximately\b", "≈"),
+    # Only rewrite comparisons with a number right after them; "no less than" / "less than ideal" are not symbols.
+    (r"(?<!no )(?<!not )\bgreater than (?=[-+$€£¥]?\d)", "> "),
+    (r"(?<!no )(?<!not )\bless than (?=[-+$€£¥]?\d)", "< "),
     (r"\b leads to a significant increase in\b", " significantly increases"),
 ]
 
@@ -271,6 +271,59 @@ def merge_adjacent_markers(md_line: str) -> str:
     return md_line
 
 
+# Run containers whose text is visible in Word (hyperlinks, tracked insertions, content controls, fields).
+# w:del / w:moveFrom (tracked deletions) are deliberately not listed so deleted text is not extracted.
+_RUN_CONTAINER_TAGS = {"hyperlink", "ins", "moveTo", "smartTag", "sdt", "sdtContent", "fldSimple", "customXml"}
+
+
+def _iter_paragraph_runs(p_el):
+    """Yield every visible <w:r> of a paragraph, including runs nested in hyperlinks / tracked insertions."""
+    for child in p_el:
+        ctag = child.tag.split("}")[-1]
+        if ctag == "r":
+            yield child
+        elif ctag in _RUN_CONTAINER_TAGS:
+            yield from _iter_paragraph_runs(child)
+
+
+def _heading_level_from_style(p_style: str) -> int:
+    """Map Word paragraph style IDs (Title, Heading1, heading 2, CN-localized '1'/'2') to a heading level."""
+    if not p_style:
+        return 0
+    if p_style.lower() == "title":
+        return 1
+    m = re.fullmatch(r"(?i)heading\s*(\d)|(\d)", p_style)
+    if m:
+        return int(m.group(1) or m.group(2))
+    return 0
+
+
+def _clamp_to_column(cx: int, cy: int) -> tuple:
+    """Scale an image down proportionally so it never exceeds one cheat-sheet column width."""
+    if cx > COL_W_EMU:
+        cy = int(cy * COL_W_EMU / float(cx))
+        cx = COL_W_EMU
+    return cx, cy
+
+
+def _source_column_width_emu(sectPr) -> int:
+    """Compute the text-column width of the source .docx from its page size, margins and column settings."""
+    if sectPr is None:
+        return COL_W_EMU
+    pgSz = sectPr.find("w:pgSz", NS)
+    pgMar = sectPr.find("w:pgMar", NS)
+    cols_el = sectPr.find("w:cols", NS)
+    w_attr = f"{{{NS['w']}}}"
+    page_w = int(pgSz.attrib.get(f"{w_attr}w", "11906")) if pgSz is not None else 11906
+    left = int(pgMar.attrib.get(f"{w_attr}left", "1440")) if pgMar is not None else 1440
+    right = int(pgMar.attrib.get(f"{w_attr}right", "1440")) if pgMar is not None else 1440
+    num = int(cols_el.attrib.get(f"{w_attr}num", "1")) if cols_el is not None else 1
+    space = int(cols_el.attrib.get(f"{w_attr}space", "720")) if cols_el is not None else 720
+    num = max(1, num)
+    col_w_dxa = (page_w - left - right - (num - 1) * space) / float(num)
+    return max(COL_W_EMU // 4, int(col_w_dxa * 635))
+
+
 def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_col_w_emu: int, in_table: bool = False):
     """Extract Markdown text + image tags from a <w:p> element."""
     pPr = p_el.find("w:pPr", NS)
@@ -281,10 +334,7 @@ def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_c
     img_tags = []
     run_chunks = []
 
-    for child in p_el:
-        ctag = child.tag.split("}")[-1]
-        if ctag != "r":
-            continue
+    for child in _iter_paragraph_runs(p_el):
         rPr = child.find("w:rPr", NS)
         b = rPr is not None and rPr.find("w:b", NS) is not None
         i = rPr is not None and rPr.find("w:i", NS) is not None
@@ -294,8 +344,8 @@ def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_c
         va_el = rPr.find("w:vertAlign", NS) if rPr is not None else None
         vert = va_el.attrib.get(f"{{{NS['w']}}}val", "") if va_el is not None else ""
 
-        # Check drawings inside run
-        for d in child.findall("w:drawing", NS):
+        # Check drawings inside run (including Word 2010+ mc:AlternateContent wrappers)
+        for d in child.iter(f"{{{NS['w']}}}drawing"):
             blip = d.find(".//a:blip", NS)
             if blip is None:
                 continue
@@ -314,6 +364,7 @@ def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_c
                 ext = anchor.find("wp:extent", NS)
                 cx = int(int(ext.attrib.get("cx", "800000")) * scale_factor) if ext is not None else 800000
                 cy = int(int(ext.attrib.get("cy", "400000")) * scale_factor) if ext is not None else 400000
+                cx, cy = _clamp_to_column(cx, cy)
                 posH = anchor.find("wp:positionH", NS)
                 posV = anchor.find("wp:positionV", NS)
                 relH = posH.attrib.get("relativeFrom", "column") if posH is not None else "column"
@@ -338,13 +389,25 @@ def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_c
                 ext = inline.find("wp:extent", NS)
                 cx = int(int(ext.attrib.get("cx", "800000")) * scale_factor) if ext is not None else 800000
                 cy = int(int(ext.attrib.get("cy", "400000")) * scale_factor) if ext is not None else 400000
+                cx, cy = _clamp_to_column(cx, cy)
                 img_tags.append(f"![]({img_path_str}#inline:cx={cx},cy={cy})")
 
-        t_text = "".join(t.text or "" for t in child.findall("w:t", NS))
+        # w:br / w:tab become spaces so "Line one<br/>Line two" never fuses into "Line oneLine two"
+        t_parts = []
+        for node in child:
+            ntag = node.tag.split("}")[-1]
+            if ntag == "t":
+                t_parts.append(node.text or "")
+            elif ntag in ("br", "tab", "cr"):
+                t_parts.append(" ")
+        t_text = "".join(t_parts)
         if t_text:
             run_chunks.append(format_run_to_md(t_text, color, b, i, u, vert))
 
     md_text = merge_adjacent_markers("".join(run_chunks))
+    heading_level = _heading_level_from_style(pStyle)
+    if not in_table and heading_level and md_text.strip() and not md_text.lstrip().startswith("#"):
+        md_text = ("# " if heading_level == 1 else "## ") + md_text.strip()
     if not in_table and (numPr is not None or pStyle == "ListParagraph"):
         if md_text.strip() and not md_text.lstrip().startswith("- "):
             md_text = f"- {md_text.lstrip()}"
@@ -370,20 +433,21 @@ def extract_docx_to_draft(docx_path: Path, output_dir: Path) -> dict:
             target_file.write_bytes(z.read(mf))
 
     rels_root = ET.fromstring(rels_xml)
-    rid_map = {rel.attrib.get("Id"): rel.attrib.get("Target") for rel in rels_root}
+    # Skip externally linked images (TargetMode="External"): there is no local file to embed
+    rid_map = {
+        rel.attrib.get("Id"): rel.attrib.get("Target")
+        for rel in rels_root
+        if rel.attrib.get("TargetMode") != "External"
+    }
     root = ET.fromstring(doc_xml)
     body = root.find("w:body", NS)
 
-    # Check source column width to know if we are extracting from a 1-col rough doc or 4-col cheat sheet
+    # Measure the source column width so images keep their relative width when rescaled into a 6.8 cm column
     sectPr = body.find("w:sectPr", NS)
-    source_cols = 4
-    if sectPr is not None:
-        cols_el = sectPr.find("w:cols", NS)
-        if cols_el is not None:
-            source_cols = int(cols_el.attrib.get(f"{{{NS['w']}}}num", "1"))
-        else:
-            source_cols = 1
-    source_col_w_emu = COL_W_EMU if source_cols >= 3 else COL_W_EMU * 2
+    source_cols = 1
+    if sectPr is not None and sectPr.find("w:cols", NS) is not None:
+        source_cols = int(sectPr.find("w:cols", NS).attrib.get(f"{{{NS['w']}}}num", "1"))
+    source_col_w_emu = _source_column_width_emu(sectPr)
 
     lines_out = []
     table_count = 0
@@ -458,26 +522,53 @@ def classify_image_for_manifest(img_path: Path) -> dict:
     }
 
 
-def _build_tags_from_map_entry(entry: dict) -> str:
+def safe_asset_name(name: str) -> str:
+    """Return a filename that is safe inside ![](assets/<name>#spec): no spaces, parentheses, brackets or '#'.
+    e.g. 'Screenshot 2026-10-22 at 10.15 (1).png' -> 'Screenshot_2026-10-22_at_10.15_1.png'."""
+    stem, suffix = os.path.splitext(name)
+    stem = re.sub(r"[\s()\[\]#]+", "_", stem).strip("_") or "image"
+    return f"{stem}{suffix.lower()}"
+
+
+def _build_tags_from_map_entry(entry: dict, name_map: dict = None) -> str:
     """Convert an image-map entry into one or more Markdown image tags ![](assets/name#spec)."""
+    name_map = name_map or {}
     default_spec = entry.get("spec", "right-38")
-    tags = []
+    pairs = []
     if "images" in entry and isinstance(entry["images"], list):
         for item in entry["images"]:
             if isinstance(item, dict):
-                im_name = item["image"]
-                im_spec = item.get("spec", default_spec)
-                tags.append(f"![](assets/{im_name}#{im_spec})")
+                pairs.append((item["image"], item.get("spec", default_spec)))
             else:
-                tags.append(f"![](assets/{item}#{default_spec})")
+                pairs.append((item, default_spec))
     elif "image" in entry:
         img_val = entry["image"]
-        if isinstance(img_val, list):
-            for im_name in img_val:
-                tags.append(f"![](assets/{im_name}#{default_spec})")
-        else:
-            tags.append(f"![](assets/{img_val}#{default_spec})")
-    return " ".join(tags)
+        for im_name in (img_val if isinstance(img_val, list) else [img_val]):
+            pairs.append((im_name, default_spec))
+    return " ".join(f"![](assets/{name_map.get(n, safe_asset_name(n))}#{s})" for n, s in pairs)
+
+
+def _find_matching_line(lines: list, pattern: str) -> int:
+    """Find the first body line matching `pattern`: literal (case-insensitive) first, then as a regex.
+    Literal-first matters because natural anchors like 'Critical Ratio (CR)' are not valid literal regexes.
+    Table rows and comments are skipped so an image tag never breaks a Markdown table."""
+    candidates = [
+        (idx, line, strip_md_formatting(line))
+        for idx, line in enumerate(lines)
+        if not line.strip().startswith(("|", "<!--"))
+    ]
+    needle = pattern.lower()
+    for idx, line, clean in candidates:
+        if needle in line.lower() or needle in clean.lower():
+            return idx
+    try:
+        rx = re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return -1
+    for idx, line, clean in candidates:
+        if rx.search(line) or rx.search(clean):
+            return idx
+    return -1
 
 
 def ingest_folder_to_draft(text_md_path: Path, images_dir: Path, output_dir: Path, image_map_path: Path = None) -> dict:
@@ -498,75 +589,67 @@ def ingest_folder_to_draft(text_md_path: Path, images_dir: Path, output_dir: Pat
     )
 
     manifest = []
+    name_map = {}  # original filename -> safe asset filename
     for p in img_files:
-        shutil.copy2(p, assets_dir / p.name)
-        manifest.append(classify_image_for_manifest(p))
+        safe_name = safe_asset_name(p.name)
+        name_map[p.name] = safe_name
+        shutil.copy2(p, assets_dir / safe_name)
+        item = classify_image_for_manifest(p)
+        item["asset_path"] = f"assets/{safe_name}"
+        manifest.append(item)
 
     placed_count = 0
     unmatched_mappings = []
-    placed_image_names = set()
 
     if image_map_path and image_map_path.exists():
         mappings = json.loads(image_map_path.read_text(encoding="utf-8"))
         for m in mappings:
-            tag_str = _build_tags_from_map_entry(m)
+            tag_str = _build_tags_from_map_entry(m, name_map)
             if not tag_str:
                 continue
             n_imgs_in_entry = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", tag_str))
-            for im_match in re.findall(r"assets/([^)#]+)", tag_str):
-                placed_image_names.add(im_match)
 
             pos = m.get("position", "prepend").lower()
             extra_text = m.get("text", "").strip()
             new_line_content = f"{tag_str} {extra_text}".strip() if extra_text else tag_str
-            regex = m.get("match", "")
+            pattern = m.get("match", "")
 
-            if pos in ("append_eof", "eof") or not regex:
+            if pos in ("append_eof", "eof") or not pattern:
                 lines.append(new_line_content)
                 placed_count += n_imgs_in_entry
                 continue
 
-            matched = False
-            for idx, line in enumerate(lines):
-                clean_l = strip_md_formatting(line)
-                if re.search(regex, line, re.IGNORECASE) or re.search(regex, clean_l, re.IGNORECASE):
-                    if pos == "insert_after":
-                        lines.insert(idx + 1, new_line_content)
-                    elif pos == "insert_before":
-                        lines.insert(idx, new_line_content)
-                    elif pos == "append":
-                        lines[idx] = f"{line} {new_line_content}".strip()
-                    else:  # "prepend" (default)
-                        if extra_text and extra_text not in line:
-                            lines[idx] = f"{tag_str} {line} {extra_text}".strip()
-                        else:
-                            lines[idx] = f"{tag_str} {line}".strip()
-                    placed_count += n_imgs_in_entry
-                    matched = True
-                    break
-
-            if not matched and m.get("fallback_match"):
-                fb_regex = m["fallback_match"]
-                for idx, line in enumerate(lines):
-                    clean_l = strip_md_formatting(line)
-                    if re.search(fb_regex, line, re.IGNORECASE) or re.search(fb_regex, clean_l, re.IGNORECASE):
-                        if pos == "insert_before":
-                            lines.insert(idx, new_line_content)
-                        else:
-                            lines.insert(idx + 1, new_line_content)
-                        placed_count += n_imgs_in_entry
-                        matched = True
-                        break
-
-            if not matched:
+            idx = _find_matching_line(lines, pattern)
+            if idx >= 0:
+                line = lines[idx]
+                if pos == "insert_after":
+                    lines.insert(idx + 1, new_line_content)
+                elif pos == "insert_before":
+                    lines.insert(idx, new_line_content)
+                elif pos == "append":
+                    lines[idx] = f"{line} {new_line_content}".strip()
+                else:  # "prepend" (default)
+                    if extra_text and extra_text not in line:
+                        lines[idx] = f"{tag_str} {line} {extra_text}".strip()
+                    else:
+                        lines[idx] = f"{tag_str} {line}".strip()
+                placed_count += n_imgs_in_entry
+            elif m.get("fallback_match") and _find_matching_line(lines, m["fallback_match"]) >= 0:
+                fb_idx = _find_matching_line(lines, m["fallback_match"])
+                lines.insert(fb_idx if pos == "insert_before" else fb_idx + 1, new_line_content)
+                placed_count += n_imgs_in_entry
+            else:
                 unmatched_mappings.append(m)
+
+    # Count an image as placed only if its tag actually landed in the draft
+    placed_image_names = set()
 
     # Also detect any images already referenced in text.md / draft.md
     joined_draft = "\n".join(lines)
     for im_match in re.findall(r"assets/([^)#\s]+)", joined_draft):
         placed_image_names.add(im_match)
 
-    unplaced_manifest = [item for item in manifest if item["image"] not in placed_image_names]
+    unplaced_manifest = [item for item in manifest if name_map[item["image"]] not in placed_image_names]
 
     draft_path = output_dir / "draft.md"
     draft_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -611,14 +694,20 @@ def apply_chat_patch(draft_path: Path, patch_spec: dict) -> dict:
         lines = kept_lines
 
     inserted_blocks = 0
+    unmatched_blocks = []
+    missing_images = []
     if patch_spec.get("append_blocks"):
         for blk in patch_spec["append_blocks"]:
             block_lines = list(blk.get("lines", []))
             for img_info in blk.get("images", []):
                 src_p = Path(img_info["src"])
+                asset_name = safe_asset_name(src_p.name)
                 if src_p.exists():
-                    shutil.copy2(src_p, assets_dir / src_p.name)
-                tag = f"![](assets/{src_p.name}#{img_info.get('spec', 'right-40')})"
+                    shutil.copy2(src_p, assets_dir / asset_name)
+                elif not (assets_dir / asset_name).exists():
+                    missing_images.append(str(src_p))
+                    continue
+                tag = f"![](assets/{asset_name}#{img_info.get('spec', 'right-40')})"
                 matched = False
                 for b_idx, bl in enumerate(block_lines):
                     if img_info.get("line_match") and re.search(img_info["line_match"], bl, re.IGNORECASE):
@@ -633,11 +722,12 @@ def apply_chat_patch(draft_path: Path, patch_spec: dict) -> dict:
                 lines.extend(block_lines)
                 inserted_blocks += 1
             else:
-                for idx, line in enumerate(lines):
-                    if re.search(after_match, line, re.IGNORECASE):
-                        lines = lines[:idx + 1] + block_lines + lines[idx + 1:]
-                        inserted_blocks += 1
-                        break
+                idx = _find_matching_line(lines, after_match)
+                if idx >= 0:
+                    lines = lines[:idx + 1] + block_lines + lines[idx + 1:]
+                    inserted_blocks += 1
+                else:
+                    unmatched_blocks.append(after_match)
 
     updated_text = "\n".join(lines) + "\n"
     abbr_replacements = 0
@@ -649,6 +739,8 @@ def apply_chat_patch(draft_path: Path, patch_spec: dict) -> dict:
         "draft_path": str(draft_path),
         "removed_lines": removed_count,
         "inserted_blocks": inserted_blocks,
+        "unmatched_after_match": unmatched_blocks,
+        "missing_images": missing_images,
         "abbr_replacements": abbr_replacements,
     }
 
@@ -790,6 +882,10 @@ def apply_pass1_light_condense(md_text: str) -> tuple:
         imgs, txt = split_md_images_and_text(line)
         orig_txt = txt
         for pat, rep in TIER1_VERBOSE_PHRASES:
+            if rep == "" and pat[2:3].isupper():
+                # Deleting a sentence-opening filler ("It is important to note that every ...") must
+                # re-capitalise the word that now starts the sentence
+                txt = re.sub(pat + r"(\w)", lambda m: m.group(1).upper(), txt)
             txt = re.sub(pat, rep, txt)
         txt = re.sub(r"  +", " ", txt).strip()
         if txt != orig_txt:
@@ -814,6 +910,18 @@ def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
     replacements = 0
     sorted_pairs = sorted(abbr_map.items(), key=lambda x: len(x[0]), reverse=True)
     opt_fmt = r"(?:\+\+\*\*|\*\*\+\+|\+\+|\*\*\*|\*\*|__|\[blue-b:|\[orange:|\])*"
+
+    # An abbreviation the draft never defines keeps its first occurrence expanded as "Full Term (ABBR)",
+    # so the finished sheet never contains an acronym the student cannot decode.
+    defined_terms = set()
+    for full_term, short_term in sorted_pairs:
+        def_pat = (
+            rf"{opt_fmt}\b{re.escape(full_term)}\b{opt_fmt}\s*\(\s*{opt_fmt}{re.escape(short_term)}{opt_fmt}\s*\)"
+            rf"|{opt_fmt}\b{re.escape(short_term)}\b{opt_fmt}\s*\(\s*{opt_fmt}{re.escape(full_term)}{opt_fmt}\s*\)"
+        )
+        if re.search(def_pat, md_text, re.IGNORECASE):
+            defined_terms.add(full_term)
+    introduced_terms = set()
 
     for line in md_text.splitlines():
         if line.strip().startswith("<!--") or line.strip().startswith("| ---"):
@@ -853,8 +961,12 @@ def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
                 nonlocal rep_idx, replacements
                 token = f"\x00REP_{rep_idx}\x00"
                 rep_idx += 1
-                rep_tokens[token] = short_term
-                replacements += 1
+                if full_term not in defined_terms and full_term not in introduced_terms:
+                    introduced_terms.add(full_term)
+                    rep_tokens[token] = f"{m.group(0)} ({short_term})"
+                else:
+                    rep_tokens[token] = short_term
+                    replacements += 1
                 return token
 
             txt = pat.sub(_rep_match, txt)
@@ -872,10 +984,41 @@ def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
     return "\n".join(out_lines) + "\n", replacements
 
 
+_ACRONYM_STOPWORDS = {"of", "and", "for", "the", "in", "to", "on", "&", "a", "an"}
+
+
+def discover_defined_abbreviations(md_text: str) -> dict:
+    """Find acronyms the draft already defines as 'Full Term (ABBR)', e.g. 'Entity Relationship Diagram (ERD)'
+    or 'Research and Development (R&D)'. Initials must match exactly, so irregular acronyms such as
+    'Online Analytical Processing (OLAP)' are not proposed (the user can still add them by hand). Works for any course, unlike the fixed DEFAULT_TIER2_ABBRS list.
+    Acronyms with digits (3NF, B2B) are skipped because their initials cannot be checked reliably."""
+    found = {}
+    for line in md_text.splitlines():
+        if line.strip().startswith(("<!--", "| ---")):
+            continue
+        _, txt = split_md_images_and_text(line)
+        clean = strip_md_formatting(txt)
+        for m in re.finditer(r"((?:[A-Za-z][\w'-]*\s+){0,7}[A-Za-z][\w'-]*)\s*\(\s*([A-Z][A-Z&]{1,7}s?)\s*\)", clean):
+            words, abbr = m.group(1).split(), m.group(2)
+            abbr_letters = re.sub(r"[^A-Z]", "", abbr)
+            # Trim leading words until the initials of the remaining capitalised words spell the acronym
+            for start in range(len(words)):
+                cand = [w for w in words[start:] if w.lower() not in _ACRONYM_STOPWORDS]
+                initials = "".join(part[0] for w in cand for part in w.split("-") if part).upper()
+                if (cand and initials == abbr_letters and words[start][0].isupper()
+                        and words[start].lower() not in _ACRONYM_STOPWORDS):
+                    found.setdefault(" ".join(words[start:]), abbr)
+                    break
+    return found
+
+
 def propose_tier2_abbreviations(md_text: str) -> list:
-    """Scan draft.md for candidate Tier-2 abbreviations and count replaceable (non-definition) occurrences."""
+    """Scan draft.md for candidate Tier-2 abbreviations and count replaceable (non-definition) occurrences.
+    Candidates come from acronyms the draft itself defines plus the generic DEFAULT_TIER2_ABBRS list."""
     proposals = []
-    for full_term, short_term in DEFAULT_TIER2_ABBRS.items():
+    discovered = discover_defined_abbreviations(md_text)
+    candidates = {**DEFAULT_TIER2_ABBRS, **discovered}
+    for full_term, short_term in candidates.items():
         _, count = apply_abbreviations_to_md(md_text, {full_term: short_term})
         if count > 0:
             saved_chars = count * (len(full_term) - len(short_term))
@@ -884,6 +1027,7 @@ def propose_tier2_abbreviations(md_text: str) -> list:
                 "abbreviation": short_term,
                 "occurrences": count,
                 "chars_saved": saved_chars,
+                "source": "defined_in_draft" if full_term in discovered else "default_list",
             })
     proposals.sort(key=lambda x: x["chars_saved"], reverse=True)
     return proposals
@@ -933,8 +1077,7 @@ def parse_image_tag(tag_str: str, assets_base: Path):
             if "=" in part:
                 k, v = part.split("=", 1)
                 kv[k.strip()] = v.strip()
-        cx = int(kv.get("cx", 800000))
-        cy = int(kv.get("cy", 400000))
+        cx, cy = _clamp_to_column(int(kv.get("cx", 800000)), int(kv.get("cy", 400000)))
         default_px, default_py = _calc_wrap_poly_bounds(cx, cy)
         is_sh = kv.get("shorthand") == "1"
         offH_val = int(kv.get("offH", 0))
@@ -963,8 +1106,26 @@ def parse_image_tag(tag_str: str, assets_base: Path):
         }
     elif spec.startswith("inline:"):
         kv = dict(p.split("=", 1) for p in spec[len("inline:"):].split(",") if "=" in p)
-        cx = int(kv.get("cx", 800000))
-        cy = int(kv.get("cy", 400000))
+        cx, cy = _clamp_to_column(int(kv.get("cx", 800000)), int(kv.get("cy", 400000)))
+        return {
+            "mode": "inline",
+            "path": img_path,
+            "rel_path": rel_path,
+            "cx": cx,
+            "cy": cy,
+            "w_px": w_px,
+            "h_px": h_px,
+            "aspect": aspect,
+            "shorthand": True,
+        }
+    elif spec == "inline" or re.fullmatch(r"inline-\d+", spec):
+        # Shorthand #inline / #inline-<pct>: in-line picture at its natural 96-dpi width (or pct of column)
+        pct_m = re.search(r"(\d+)", spec)
+        cx = int(COL_W_EMU * min(100, int(pct_m.group(1))) / 100.0) if pct_m else min(COL_W_EMU, w_px * 9525)
+        cy = int(cx * aspect)
+        if cy > 876935:  # keep aspect ratio when capping tall pictures at the #full height limit
+            cy = 876935
+            cx = int(cy / max(0.01, aspect))
         return {
             "mode": "inline",
             "path": img_path,
@@ -1042,7 +1203,9 @@ def parse_image_tag(tag_str: str, assets_base: Path):
         # Cap full-column diagram height to match MGT4270 sample Kraljic model (876,935 EMU = 9.86 lines)
         max_full_cy = 220000 if aspect < 0.25 else 876935
         if cy > max_full_cy:
+            # Shrink width with height so the diagram is scaled, not squashed
             cy = max_full_cy
+            cx = int(cy / max(0.01, aspect))
         default_px, default_py = _calc_wrap_poly_bounds(cx, cy)
         return {
             "mode": "anchor",
@@ -1302,18 +1465,12 @@ def resolve_draft_layout_lines(raw_lines: list, assets_base: Path, preset: dict,
 def strip_md_formatting(text: str) -> str:
     """Strip inline Markdown markers to measure actual rendered character count."""
     s = re.sub(r"\[blue-b:([^\]]+)\]", r"\1", text)
-    s = re.sub(r"\[orange:([^\]]+)\]", r"\1", text)
+    s = re.sub(r"\[orange:([^\]]+)\]", r"\1", s)
     s = re.sub(r"^##\s+([^:]+)::", r"\1:", s)
-    s = re.sub(r"^#{1,3}\s+", "", s)
+    s = re.sub(r"^#{1,6}\s+", "", s)
     s = re.sub(r"^-\s+", "1. ", s)
-    s = re.sub(r"\*\*\*((?:(?!\*\*\*).)+)\*\*\*", r"\1", s)
-    s = re.sub(r"\*\*((?:(?!\*\*).)+)\*\*", r"\1", s)
-    s = re.sub(r"\+\+((?:(?!\+\+).)+\+\+)", r"\1", s)
-    s = re.sub(r"\+\+((?:(?!\+\+).)+)\+\+", r"\1", s)
-    s = re.sub(r"__((?:(?!__).)+)__", r"\1", s)
-    s = re.sub(r"~([^~]+)~", r"\1", s)
-    s = re.sub(r"\^([^^]+)\^", r"\1", s)
-    return s
+    # Rendered text is exactly what append_inline_runs emits, so reuse its tokenizer
+    return "".join(_token_inner_text(part) for part in TOKEN_RE.split(s) if part)
 
 
 def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto", target_pages: int = 1) -> dict:
@@ -1362,8 +1519,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
             curr_section["tables"] += 1
             table_rows = []
             while idx < len(raw_lines) and raw_lines[idx].strip().startswith("|"):
-                r_str = raw_lines[idx].strip()
-                cells = [c.strip() for c in r_str.strip("|").split("|")]
+                cells = split_table_row(raw_lines[idx])
                 if not all(re.fullmatch(r"-+", c.replace(":", "")) for c in cells if c):
                     table_rows.append(cells)
                 idx += 1
@@ -1542,7 +1698,8 @@ def run_two_stage_estimate(draft_path: Path, lang: str = "auto", target_pages: i
     pass1_est = estimate_markdown_lines(pass1_md, assets_base, lang, target_pages)
 
     tier2_candidates = propose_tier2_abbreviations(pass1_md)
-    sim_abbr_md, _ = apply_abbreviations_to_md(pass1_md, DEFAULT_TIER2_ABBRS)
+    candidate_map = {c["full_term"]: c["abbreviation"] for c in tier2_candidates}
+    sim_abbr_md, _ = apply_abbreviations_to_md(pass1_md, candidate_map)
     after_tier2_est = estimate_markdown_lines(sim_abbr_md, assets_base, lang, target_pages)
 
     return {
@@ -1685,39 +1842,67 @@ def make_drawing_run(img_info: dict, rid: str, doc_pr_id: int, preset: dict):
     return r
 
 
+# Inline grammar tokens. Openers must not follow a letter/digit so literal text such as "C++ and C++",
+# "2**10" or "x_1__y" is never parsed as formatting; ~sub~ / ^sup^ cannot contain whitespace (Pandoc rule),
+# so "~5 and ~10" stays literal. `code spans` and backslash escapes (\+ \* \_ \~ \^) are always literal.
 TOKEN_RE = re.compile(
-    r"(\+\+\*\*(?:(?!\*\*\+\+).)+\*\*\+\+|\+\+(?:(?!\+\+).)+\+\+|\[blue-b:[^\]]+\]|\[orange:[^\]]+\]|\*\*\*(?:(?!\*\*\*).)+\*\*\*|\*\*(?:(?!\*\*).)+\*\*|__(?:(?!__).)+__|~[^~]+~|\^[^^]+\^)"
+    r"(`[^`]+`"
+    r"|\\[*+_~^\[\]`|]"
+    r"|(?<![A-Za-z0-9+])\+\+\*\*(?:(?!\*\*\+\+).)+\*\*\+\+"
+    r"|(?<![A-Za-z0-9+])\+\+(?=\S)(?:(?!\+\+).)+?\+\+(?![A-Za-z0-9])"
+    r"|\[blue-b:[^\]]+\]|\[orange:[^\]]+\]"
+    r"|(?<![A-Za-z0-9*])\*\*\*(?=\S)(?:(?!\*\*\*).)+\*\*\*"
+    r"|(?<![A-Za-z0-9*])\*\*(?=\S)(?:(?!\*\*).)+\*\*"
+    r"|(?<![A-Za-z0-9_])__(?=\S)(?:(?!__).)+__(?![A-Za-z0-9_])"
+    r"|~[^~\s]+~|\^[^^\s]+\^)"
 )
+
+
+def _classify_token(part: str):
+    """Return (rendered_text, style) for one TOKEN_RE.split() piece; style is None for plain text."""
+    if part.startswith("`") and part.endswith("`") and len(part) >= 2:
+        return part[1:-1], None
+    if len(part) == 2 and part.startswith("\\"):
+        return part[1], None
+    if part.startswith("++**") and part.endswith("**++"):
+        return part[4:-4], {"color": COLOR_BLUE, "bold": True, "underline": True}
+    if part.startswith("++") and part.endswith("++") and len(part) > 4:
+        return part[2:-2], {"color": COLOR_BLUE, "underline": True}
+    if part.startswith("[blue-b:") and part.endswith("]"):
+        return part[8:-1], {"color": COLOR_BLUE, "bold": True}
+    if part.startswith("[orange:") and part.endswith("]"):
+        return part[8:-1], {"color": COLOR_ORANGE}
+    if part.startswith("***") and part.endswith("***") and len(part) > 6:
+        return part[3:-3].strip("*_"), {"color": COLOR_ORANGE, "bold": True, "italic": True}
+    if part.startswith("**") and part.endswith("**") and len(part) > 4:
+        return part[2:-2].strip("*_"), {"color": COLOR_ORANGE, "bold": True, "italic": True}
+    if part.startswith("__") and part.endswith("__") and len(part) > 4:
+        return part[2:-2], {"color": COLOR_BLACK, "bold": True}
+    if part.startswith("~") and part.endswith("~") and len(part) > 2:
+        return part[1:-1], {"vert": "subscript"}
+    if part.startswith("^") and part.endswith("^") and len(part) > 2:
+        return part[1:-1], {"vert": "superscript"}
+    return part, None
+
+
+def _token_inner_text(part: str) -> str:
+    return _classify_token(part)[0]
 
 
 def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COLOR_BLACK, default_bold: bool = False):
     """Parse inline Markdown formatting tokens and append <w:r> elements to <w:p>."""
-    parts = TOKEN_RE.split(md_str)
-    for part in parts:
+    for part in TOKEN_RE.split(md_str):
         if not part:
             continue
-        if part.startswith("++**") and part.endswith("**++"):
-            p_el.append(make_text_run(part[4:-4], preset, COLOR_BLUE, bold=True, underline=True))
-        elif part.startswith("++") and part.endswith("++"):
-            p_el.append(make_text_run(part[2:-2], preset, COLOR_BLUE, bold=False, underline=True))
-        elif part.startswith("[blue-b:") and part.endswith("]"):
-            p_el.append(make_text_run(part[8:-1], preset, COLOR_BLUE, bold=True))
-        elif part.startswith("[orange:") and part.endswith("]"):
-            p_el.append(make_text_run(part[8:-1], preset, COLOR_ORANGE, bold=False))
-        elif part.startswith("***") and part.endswith("***"):
-            core_orange = part[3:-3].strip("*_")
-            p_el.append(make_text_run(core_orange, preset, COLOR_ORANGE, bold=True, italic=True))
-        elif part.startswith("**") and part.endswith("**"):
-            core_orange = part[2:-2].strip("*_")
-            p_el.append(make_text_run(core_orange, preset, COLOR_ORANGE, bold=True, italic=True))
-        elif part.startswith("__") and part.endswith("__"):
-            p_el.append(make_text_run(part[2:-2], preset, COLOR_BLACK, bold=True))
-        elif part.startswith("~") and part.endswith("~"):
-            p_el.append(make_text_run(part[1:-1], preset, default_color, bold=default_bold, vert="subscript"))
-        elif part.startswith("^") and part.endswith("^"):
-            p_el.append(make_text_run(part[1:-1], preset, default_color, bold=default_bold, vert="superscript"))
+        text, style = _classify_token(part)
+        if style is None or "color" not in style:
+            # Plain text, code spans, escapes and sub/superscripts inherit the paragraph's default look
+            p_el.append(make_text_run(text, preset, default_color, bold=default_bold, vert=(style or {}).get("vert", "")))
         else:
-            p_el.append(make_text_run(part, preset, default_color, bold=default_bold))
+            p_el.append(make_text_run(
+                text, preset, style["color"],
+                bold=style.get("bold", False), italic=style.get("italic", False), underline=style.get("underline", False),
+            ))
 
 
 def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_image_fn, in_table: bool = False):
@@ -1761,7 +1946,8 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
         rid, doc_pr_id = register_image_fn(pi["path"])
         p.append(make_drawing_run(pi, rid, doc_pr_id, preset))
 
-    # Add text runs
+    # Add text runs (### and deeper Markdown headings render like ## concept headers)
+    txt = re.sub(r"^#{3,6}\s+", "## ", txt)
     if txt.startswith("# "):
         append_inline_runs(p, txt[2:], preset, default_color=COLOR_BLACK, default_bold=True)
     elif txt.startswith("## "):
@@ -1776,6 +1962,16 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
         append_inline_runs(p, txt, preset, default_color=COLOR_BLACK, default_bold=False)
 
     return p
+
+
+def split_table_row(row_line: str) -> list:
+    """Split a Markdown table row into stripped cells, honouring escaped pipes (\\|) inside cells."""
+    inner = row_line.strip()
+    if inner.startswith("|"):
+        inner = inner[1:]
+    if inner.endswith("|") and not inner.endswith("\\|"):
+        inner = inner[:-1]
+    return [c.strip() for c in re.split(r"(?<!\\)\|", inner)]
 
 
 def compute_table_col_widths(rows: list, explicit_cols: list = None) -> list:
@@ -1839,10 +2035,27 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
     return tbl
 
 
+IMAGE_CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif"}
+
+
+def _add_image_content_types(ct_xml: bytes, used_exts: set) -> bytes:
+    """Declare a <Default> content type for every embedded image extension; Word reports
+    'unreadable content' for a .jpg part when the template only declares png."""
+    text = ct_xml.decode("utf-8")
+    declared = {e.lower() for e in re.findall(r'Default Extension="([^"]+)"', text)}
+    additions = "".join(
+        f'<Default Extension="{ext}" ContentType="{IMAGE_CONTENT_TYPES[ext]}"/>'
+        for ext in sorted(used_exts)
+        if ext in IMAGE_CONTENT_TYPES and ext not in declared
+    )
+    return text.replace("</Types>", additions + "</Types>").encode("utf-8") if additions else ct_xml
+
+
 def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_docx_path: Path, lang: str = "auto", target_pages: int = 1) -> dict:
     """Compile draft.md + assets/ into a 4-column A4 Landscape .docx file."""
+    # Build compiles the draft exactly as the user approved it; style normalization only happens in
+    # estimate/condense, where its effect is reported, never silently at build time.
     md_text = draft_path.read_text(encoding="utf-8")
-    md_text, _ = normalize_style_and_bullets(md_text)
     resolved_lang = detect_language(md_text, lang)
     preset = PRESETS[resolved_lang]
     assets_base = draft_path.parent
@@ -1894,15 +2107,15 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
             idx += 1
             continue
 
-        if stripped.startswith("<!--"):
+        # Blank lines only separate Markdown paragraphs; an empty Word paragraph would waste a full line
+        if not stripped or stripped.startswith("<!--"):
             idx += 1
             continue
 
         if stripped.startswith("|") and stripped.endswith("|"):
             table_rows = []
             while idx < len(raw_lines) and raw_lines[idx].strip().startswith("|"):
-                r_str = raw_lines[idx].strip()
-                cells = [c.strip().replace("\\|", "|") for c in r_str.strip("|").split("|")]
+                cells = [c.replace("\\|", "|") for c in split_table_row(raw_lines[idx])]
                 if not all(re.fullmatch(r"-+", c.replace(":", "")) for c in cells if c):
                     table_rows.append(cells)
                 idx += 1
@@ -1965,6 +2178,10 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
                     continue
                 if item.filename.startswith("word/media/"):
                     continue
+                if item.filename == "[Content_Types].xml":
+                    used_exts = {Path(media_name).suffix.lstrip(".") for _, (_, media_name, _) in image_registry.items()}
+                    zout.writestr(item, _add_image_content_types(zin.read(item.filename), used_exts))
+                    continue
                 zout.writestr(item, zin.read(item.filename))
 
             doc_bytes = b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' + ET.tostring(doc_root, encoding="utf-8")
@@ -1979,6 +2196,7 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
     return {
         "output_docx": str(output_docx_path.resolve()),
         "embedded_images": len(image_registry),
+        "missing_images": [str(p) for _, (_, _, p) in image_registry.items() if not p.exists()],
         "estimate": est,
     }
 
@@ -2056,9 +2274,10 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         if not target or f"word/{target}" not in namelist:
             all_blips_resolve = False
 
-    # Verify no leftover raw Markdown syntax in rendered <w:t> text
+    # Verify no leftover grammar markers in rendered <w:t> text. Only markers with no legitimate literal use
+    # are flagged, so text such as "C++", "2**10" or "__init__" is not a false positive.
     full_rendered_text = "".join(t.text or "" for t in body.findall(".//w:t", NS))
-    leftover_md = bool(re.search(r"(\*\*|\+\+|__|\[blue-b:|\[orange:)", full_rendered_text))
+    leftover_md = bool(re.search(r"\[blue-b:|\[orange:|\*\*\*|\+\+\*\*|\*\*\+\+", full_rendered_text))
 
     # Check image widths fit within column width (2,444,750 EMU)
     oversized_images = 0
@@ -2082,26 +2301,36 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     est = estimate_markdown_lines((tmp_dir / "draft.md").read_text(encoding="utf-8"), tmp_dir, "auto", expected_pages)
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    checks = {
+    # Structural checks gate all_passed: a failure means the file is broken or does not fit.
+    structural_checks = {
         "openxml_rels_valid": unique_rel_ids and all_blips_resolve,
         "no_unparsed_md_markers": not leftover_md,
         "is_a4_landscape": orient == "landscape",
         "is_4_columns": col_num == 4,
-        "has_3_color_hierarchy": {COLOR_BLACK, COLOR_BLUE, COLOR_ORANGE}.issubset(colors_used),
-        "orange_bound_with_italic": (orange_bold_non_italic_runs == 0) and (orange_bold_italic_runs > 0),
-        "orange_selective_vs_blue_underline": underlines_count >= max(5, int((orange_bold_italic_runs + orange_bold_non_italic_runs) * 0.4)),
-        "bullet_ratio_within_limit": bullet_ratio <= 0.08,
-        "has_underlined_emphasis": underlines_count >= 5,
         "no_oversized_images": oversized_images == 0,
         "table_widths_fit_column": table_widths_ok,
+        # +0.03 page calibration margin: the hand-made reference sheet, which fits one page in Word,
+        # itself estimates at ~1.002 pages under this line model.
         "fits_page_budget": est["estimated_pages"] <= expected_pages + 0.03,
         "image_count_matches": (expected_images is None) or (len(drawings) == expected_images),
         "table_count_matches": (expected_tables is None) or (len(tables) == expected_tables),
     }
+    # Style checks are house-style heuristics calibrated on one reference sheet; they are reported as
+    # warnings (style_passed) so a valid sheet that, say, uses no orange at all is not rejected.
+    style_checks = {
+        "has_3_color_hierarchy": {COLOR_BLACK, COLOR_BLUE, COLOR_ORANGE}.issubset(colors_used),
+        "orange_bound_with_italic": orange_bold_non_italic_runs == 0,
+        "orange_selective_vs_blue_underline": underlines_count >= max(5, int((orange_bold_italic_runs + orange_bold_non_italic_runs) * 0.4)),
+        "bullet_ratio_within_limit": bullet_ratio <= 0.08,
+        "has_underlined_emphasis": underlines_count >= 5,
+    }
+    checks = {**structural_checks, **style_checks}
 
     return {
         "docx_path": str(docx_path),
-        "all_passed": all(checks.values()),
+        "all_passed": all(structural_checks.values()),
+        "style_passed": all(style_checks.values()),
+        "style_warnings": [name for name, ok in style_checks.items() if not ok],
         "checks": checks,
         "metrics": {
             "media_files_count": len(media_files),
@@ -2161,6 +2390,8 @@ def main():
     p_con.add_argument("-o", "--out", type=Path, default=None, help="Output condensed draft.md (default: overwrite)")
     p_con.add_argument("--apply-default-tier2", action="store_true", help="Apply standard Tier-2 abbreviations")
     p_con.add_argument("--abbr-json", type=Path, default=None, help="Custom JSON dictionary of Tier-2 abbreviations")
+    p_con.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_con.add_argument("--pages", type=int, default=1)
 
     # 6. build
     p_bld = sub.add_parser("build", help="Compile draft.md + assets/ into 4-column A4 Landscape .docx")
@@ -2204,10 +2435,18 @@ def main():
             md, c = apply_abbreviations_to_md(md, custom_map)
             t2_cnt += c
         out_p = args.out or args.draft
+        backup_p = None
+        if out_p.resolve() == args.draft.resolve():
+            # Keep the pre-condense draft so any unwanted rewrite can be reverted
+            backup_p = args.draft.with_name(args.draft.stem + ".pre-condense" + args.draft.suffix)
+            shutil.copy2(args.draft, backup_p)
+        if args.abbr_json and not args.abbr_json.exists():
+            sys.exit(f"--abbr-json not found: {args.abbr_json}")
         out_p.write_text(md, encoding="utf-8")
-        est = estimate_markdown_lines(md, out_p.parent, "auto", 1)
+        est = estimate_markdown_lines(md, out_p.parent, args.lang, args.pages)
         print(json.dumps({
             "output_draft": str(out_p),
+            "backup_draft": str(backup_p) if backup_p else None,
             "pass1_phrases_tightened": p1_cnt,
             "tier2_abbreviations_applied": t2_cnt,
             "post_condense_estimate": est,

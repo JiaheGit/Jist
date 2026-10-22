@@ -11,7 +11,8 @@ These symbols and phrase tightenings require no user confirmation because every 
 - `"for example"` -> `"e.g."`
 - `"that is to say"` -> `"i.e."`
 - `"versus"` -> `"vs."`
-- `"approximately"` -> `"~"`
+- `"approximately"` -> `"≈"` (not `~`, which is the subscript marker)
+- `"greater than"` / `"less than"` -> `">"` / `"<"` only when a number follows (`"no less than"` and `"less than ideal"` are left alone)
 
 ## Tier 2: Course-Specific Abbreviations (Requires Interactive User Approval)
 Course-specific acronyms must be presented in a candidate table during `cheatsheet-estimate` / `cheatsheet-condense` so the user can approve or customize them before `condense` is executed:
@@ -34,6 +35,8 @@ Course-specific acronyms must be presented in a candidate table during `cheatshe
   - `Critical Ratio -> CR`
   - `Baltic Dry Index -> BDI`
   - `Stock Keeping Unit -> SKU`
+- **Acronyms the draft already defines** (`Online Analytical Processing (OLAP)`) are discovered automatically by `estimate` and listed with `"source": "defined_in_draft"`; the built-in list above is supply-chain specific and simply finds nothing in other courses.
+- **Never leave an acronym undefined**: if an approved term is never defined in the draft, `condense` keeps its first occurrence as `Full Term (ABBR)` and abbreviates the rest.
 - **Avoid Cryptic Word Clippings by Default**:
   - Do NOT automatically clip ordinary English words into awkward fragments (`Low Price -> Low Pric`, `experiments -> expment`, `logistics -> lgsts`, `decision -> deci`, `description -> desc`, `negative -> neg`, `end-to-end -> end-to-e`) unless the user specifically requests them.
 

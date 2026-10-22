@@ -9,7 +9,7 @@
 - **Step 1 (Manifest & Asset Copy)**:
   - Running `ingest-folder` without `--image-map` copies all images into `<work_dir>/assets/` and returns an `unplaced_images_manifest` listing every image's filename, pixel dimensions (`width_px`, `height_px`), aspect ratio, category (`formula_or_strip`, `small_icon_or_matrix`, `wide_diagram`, `square_or_portrait_chart`, `standard_figure`), and `suggested_spec`.
 - **Step 2 (Vision Inspection & `--image-map` Placement)**:
-  1. Use vision (`read_file`) to inspect each image's content (formulas, axes, labels, diagrams).
+  1. Use vision (your image-viewing tool, e.g. `Read` in Claude Code) to inspect each image's content (formulas, axes, labels, diagrams).
   2. Match each image to the corresponding concept paragraph in `text.md`.
   3. Build an `image_map.json` and run `ingest-folder --image-map image_map.json`.
   4. **Inserting Images When No Anchor Line Exists in `text.md`**:

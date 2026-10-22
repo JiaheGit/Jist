@@ -5,7 +5,7 @@
 - Text-only and `<wp:anchor>` floating-image paragraphs use `<w:spacing w:after="0" w:line="140" w:lineRule="exact"/>` in English (`6 pt` font) or `w:line="120"` in Chinese (`5 pt` font) so there is zero wasted inter-paragraph gap.
 - Paragraphs containing `<wp:inline>` drawings automatically use `w:lineRule="auto"` (`w:after="0"`) so Microsoft Word expands the paragraph height to fit the inline image instead of clipping it to `7pt`.
 
-## 2. Paragraph Structure: Flush-Left & Inline Packed vs. Bullets (`<= 5%` Bullets)
+## 2. Paragraph Structure: Flush-Left & Inline Packed vs. Bullets (`<= 8%` Bullets)
 - **Quantitative Benchmark (`2025fall MGT4270 final CP.docx`)**:
   - Total body paragraphs: `159`
   - Flush-left unbulleted paragraphs: `156` (`98.1%`)

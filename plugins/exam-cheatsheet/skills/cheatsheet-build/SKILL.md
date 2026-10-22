@@ -7,10 +7,12 @@ description: Sub-skill 3 — Compile a finalized cheat sheet draft (draft.md + a
 
 Use this sub-skill once the content, Level-2 abbreviations, and target page budget of `draft.md` have been confirmed with the user to generate the Microsoft Word `.docx` file in the user's current working directory (`pwd`).
 
+> `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `exam-cheatsheet/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
+
 ## Workflow
 1. **Compile `.docx`**:
    ```bash
-   python3 "../exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
+   python3 "<skills_root>/exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
    ```
    - During `build`, `resolve_draft_layout_lines` automatically resolves shorthand image tags (`#full`, `#right-XX`, `#left-XX`, `#inline`):
      - Merges standalone `#full` diagrams onto preceding short headings, caps `cy <= 876,935 EMU`, and sets `offV = heading_lines * 89535` so diagrams sit cleanly below heading text.
@@ -18,10 +20,10 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
      - Pairs consecutive standalone narrow `#inline` formula strips 2-per-row and sets `w:lineRule="auto"` on inline-image paragraphs so Word never clips them.
 2. **Verify Output Integrity & Style**:
    ```bash
-   python3 "../exam-cheatsheet/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
+   python3 "<skills_root>/exam-cheatsheet/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
    ```
 3. **Deliver**:
-   - Confirm that `all_passed` is `true`:
+   - Confirm that `all_passed` is `true` (structural checks). Report any `style_warnings` to the user as suggestions, not failures:
      - A4 Landscape, 4 columns, 3-color hierarchy (`#000000` / `#215E99` / `#E97132`)
      - `orange_bound_with_italic: true` (100% of Orange Bold runs have `<w:i/>`)
      - `orange_selective_vs_blue_underline: true` (Blue Underlined `++...++` is used generously alongside selective Orange Bold-Italic `***...***`)
