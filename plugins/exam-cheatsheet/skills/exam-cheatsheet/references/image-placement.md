@@ -27,5 +27,16 @@
 3. **Pair Narrow Standalone Formula Strips Side-by-Side**:
    - Consecutive standalone `#inline` formula strips (`aspect < 0.35`) are automatically paired 2-per-row (`48%` column width each) and rendered with `w:lineRule="auto"` so Word never clips inline formulas to `7pt` or wastes vertical lines.
 
+## Blank Margins (`trim-images`)
+- Screenshots often carry empty borders. `trim-images` finds the content box (background colour from the corners; transparent pixels count as blank), keeps a small pad and crops the rest.
+- The tag is rescaled so the content prints at the same size: `#right-40` → `#right-21` when 47% of the width was blank, `#full` → `#w44`, explicit `cx`/`cy` scaled (right-aligned anchors stay right-aligned). `#inline` follows the pixel width by itself.
+- Report first, `--apply` to write; originals in `assets/_untrimmed/`, draft backup `draft.pre-trim.md`. Images with < 5% blank area are left alone.
+
+## Formula & Table Pictures → Typed Text (`transcribe-check`)
+- A picture that is only a formula or a plain table can usually be typed instead: `$LaTeX$` (a native Word equation) or a Markdown table. Charts, diagrams, annotated screenshots and anything that cannot be transcribed with certainty stay pictures.
+- Typing is not always shorter: a side float costs few lines because text wraps beside it, while a typed tall formula or a long table may cost more. `transcribe-check` estimates the whole draft with and without each swap and only recommends `use_text` when lines are saved.
+- With `--apply`, the approved swaps are written, `draft.pre-transcribe.md` is kept, the image file stays in `assets/`, and `<!-- transcribed-from: assets/x.png -->` marks the spot so the picture can be restored.
+- Placement: a picture alone on its line is replaced by the text; a picture leading a paragraph is replaced in place by a formula, or followed by a table on its own lines.
+
 ## Situation 3: Conversational Image Add-ons (`patch-chat`)
 - When the user provides an image in chat, confirm the target section/paragraph and layout mode (`#right-35`, `#left-35`, `#full`, or `#inline`), copy the image into `assets/`, and insert the image tag into `draft.md`.

@@ -1,6 +1,6 @@
 ---
 name: exam-cheatsheet
-description: Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, real page-fit checking in Word, and automatic .docx delivery in the current working directory.
+description: Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory.
 ---
 
 # Exam Cheat Sheet Universal Builder (`exam-cheatsheet`)
@@ -41,6 +41,10 @@ Follow these four rules whenever you write or edit `draft.md`:
    - Never alternate `#left-XX` and `#right-YY` on consecutive short (1–3 line) paragraphs. The two anchors squeeze the text corridor to under 1 cm, and Word then leaves a multi-line blank gap. Keep consecutive side images on the **same side**, or put two related small images on the same paragraph.
    - Attach a `#full` diagram to its heading line: `![](assets/er.png#full) ***ER Diagram: Library System***`. The heading renders on line 1 and the diagram sits directly below it.
 
+5. **Formulas are native Word equations, written as `$LaTeX$`**
+   - `$\bar{x} = \frac{1}{n}\sum_{i=1}^{n} x_i$` becomes a real, editable Word equation (Cambria Math, body size). The user does not need to know LaTeX: you write it, from a formula picture or from LaTeX the user pasted from an AI chat (often without `$`; `math-scan` finds and wraps it).
+   - Stacked fractions, roots over fractions, `cases` and matrices make their line taller (a stacked `a/b` costs about 1.5 lines, a 3×3 matrix about 3), and the taller height applies to the whole paragraph, so give a tall formula a short paragraph of its own. `estimate` reports each tall formula under `math.tall_formulas_sample` with its extra lines and a flatter `compact_latex` (`a/b` instead of a stacked fraction). Prefer the compact form when space is tight; keep stacked forms where they are much clearer, and say which you chose.
+
 Grammar, page geometry and image rules in full: [CHEATSHEET.md](CHEATSHEET.md), [references/docx-layout-spec.md](references/docx-layout-spec.md), [references/image-placement.md](references/image-placement.md), [references/abbreviation-rules.md](references/abbreviation-rules.md).
 
 > **Calibration source.** The thresholds (≤ 8% bullets, orange always italic, `#full` height cap, fit bands) were measured on one hand-made supply-chain sheet that fits exactly one page in Word. They are starting points; the only hard requirement is that the sheet is a valid file that fits the user's page budget.
@@ -67,6 +71,8 @@ python3 "<skill_dir>/scripts/build.py" extract-docx "<input.docx>" -o "<work_dir
 ```
 - Produces `draft.md` + `assets/`. Word heading styles become `#` / `##`; hyperlink and tracked-insertion text is kept.
 - Every image keeps its anchor paragraph, wrap mode and multi-image grouping, rescaled from the source column width to the 6.8 cm cheat-sheet column. An image that filled the rough doc's width fills one column.
+- Word equations come back as `$LaTeX$` and rebuild as equations.
+- **The user's notes to you.** A paragraph the user *typed* as `# …` or `## …` in Word (not a Word Heading style) is a note to the AI, e.g. `## check this formula, the slide had a typo`. It becomes `<!-- ai-note (section): … -->` (`#` = the whole section) or `<!-- ai-note (subsection): … -->` (`##` = the current sub-topic), is listed in the output under `ai_notes`, and never prints. In Markdown input the user writes `<!-- ai-note: … -->` instead, because `#` is a heading there.
 
 #### Situation 2: Text notes + a folder of loose images
 1. Copy the images and get a manifest (pixel size, aspect ratio, `suggested_spec`):
@@ -98,11 +104,47 @@ python3 "<skill_dir>/scripts/build.py" extract-docx "<input.docx>" -o "<work_dir
 
 ---
 
+### Phase 1.5: Structure & Content Review (MANDATORY checkpoint, before any condensing)
+Run these checks and discuss the findings with the user in one message, grouped and numbered so they can answer briefly. Change nothing until they answer, except obviously safe fixes they have pre-approved.
+
+1. **AI notes.** `outline` lists every `ai_notes` entry with its section. Act on each one (or ask when it is unclear) and say what you did. Delete a note line from `draft.md` only once it is handled.
+2. **Order (broad → narrow).** Review drafts are often in review order (last lecture first, or random), not course order.
+   ```bash
+   python3 "<skill_dir>/scripts/build.py" outline "<work_dir>/draft.md" [--paragraphs]
+   ```
+   - `order_diagnostics.sequence_issues`: numbered siblings (Week/Lecture/Chapter/Class/第N讲 …) out of order, with `pattern` (`descending` = reviewed last-first, `shuffled`) and `ids_in_course_order`.
+   - `overview_sections_late`: overview / introduction / framework sections that sit after detail sections.
+   - `forward_references`: a term used before the unit that defines it (`***Term***:`, `Full Term (ABBR)`, or a heading).
+   - Read the section titles yourself as well: the target is course map / framework first, then each topic from its big idea down to small definitions, formulas and examples. Propose one concrete order (ids + titles) and the reason, then apply it after approval:
+   ```bash
+   python3 "<skill_dir>/scripts/build.py" reorder "<work_dir>/draft.md" --order-json "<work_dir>/order.json" [--dry-run]
+   ```
+   `order.json`: `["S2", "S3", {"id": "S1", "children": ["S1.2", "S1.1", "S1.p1"]}]`. Every top-level id must be listed once; a listed child may come from another section (it moves); unlisted children keep their order. Lines are never edited (checked), images and table widths move with their paragraph, and the old draft is kept as `draft.pre-reorder.md`. Check `new_outline`: heading levels decide nesting.
+3. **Redundancy.** Notes often repeat the same idea in different lectures.
+   ```bash
+   python3 "<skill_dir>/scripts/build.py" redundancy "<work_dir>/draft.md"
+   ```
+   It reports `near_duplicate_paragraphs` (`identical` / `contained` / `overlapping`, with `lines_saved_if_shorter_removed`), `terms_defined_more_than_once`, `repeated_formulas` and `repeated_images`. These are candidates, not verdicts: show each pair with both previews and offer *keep A*, *keep B*, *merge into one* or *keep both* (a repeat across sections may be deliberate). Never delete a repeat without the user's answer.
+4. **Formula & table pictures → typed.** Look at every image (your image-viewing tool). For a picture that is only a formula or a plain table, write its typed version: `$LaTeX$` for formulas, a Markdown table for tables. Keep charts, diagrams, annotated screenshots and anything you cannot transcribe with certainty as pictures. Then measure:
+   ```bash
+   python3 "<skill_dir>/scripts/build.py" transcribe-check "<work_dir>/draft.md" --swaps-json "<work_dir>/swaps.json"
+   ```
+   `swaps.json`: `[{"image": "assets/f3.png", "text": "$z = \\frac{\\bar{x}-\\mu}{\\sigma/\\sqrt{n}}$"}, {"image": "assets/t1.png", "text": "| a | b |\n| --- | --- |\n| 1 | 2 |"}]`. Each swap gets `lines_saved` and `decision` (`use_text` only if it saves space; `keep_picture` otherwise; a side-float picture often costs no lines because text wraps beside it). Show the user each transcription next to the decision so they can check it against the picture; after approval re-run with `--apply` (or `"force": true` for a swap they want even without saving). The image file stays in `assets/` and a `<!-- transcribed-from: … -->` line marks the spot.
+5. **Blank margins in screenshots.** Crop them; the content keeps its printed size, so only the empty space is saved:
+   ```bash
+   python3 "<skill_dir>/scripts/build.py" trim-images "<work_dir>/draft.md"            # report only
+   python3 "<skill_dir>/scripts/build.py" trim-images "<work_dir>/draft.md" --apply    # write
+   ```
+   The report lists each image's `original_px` → `trimmed_px`, `area_saved_pct` and the sheet `lines_saved`. The background is taken from the image corners (white, a solid UI colour, or transparency); `--tolerance` (default 10) absorbs JPEG noise, `--pad` keeps a few pixels of margin, `--only name` limits it to some images. Look at a trimmed image if the corners might not be background (e.g. a photo or a chart whose frame touches the edge). Originals go to `assets/_untrimmed/`; JPEGs are converted to PNG with macOS `sips` (elsewhere they are skipped). Trimming is routine and lossless, so it can be applied with a one-line mention unless the user asked to approve every change.
+   - If the user pasted LaTeX (from an AI chat) as plain text, run `math-scan "<work_dir>/draft.md"` and, after checking the `findings`, `math-scan … --apply` to wrap it in `$…$`. Fix any `unknown_latex_commands`.
+
+---
+
 ### Phase 2: Two-Stage Length & Style Evaluation
 ```bash
 python3 "<skill_dir>/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
 ```
-Fix any `style_diagnostics.style_warnings` (bullet wall, orange overuse) before going on.
+Fix any `style_diagnostics.style_warnings` (bullet wall, orange overuse, unwrapped LaTeX) before going on. `math` shows formula count, `tall_formulas` and `lines_saved_if_compacted`.
 
 #### MANDATORY INTERACTIVE CHECKPOINT: stop and ask before condensing or building
 Unless the user explicitly asked for a non-interactive run, STOP after `estimate` and ask:
@@ -123,7 +165,7 @@ Unless the user explicitly asked for a non-interactive run, STOP after `estimate
    - Use `--apply-default-tier2` only if the user approved the entire built-in list.
 2. **Prune low-yield content** the user approved (obvious definitions, long worked examples, repeats).
 3. **Pack orphan tails.** For each `orphan_tails_sample` entry (a last line holding only a few words), merge or tighten.
-4. **Tune images.** Turn standalone images into same-side floats (`#right-35`), or pair narrow formula strips.
+4. **Tune images & formulas.** Turn standalone images into same-side floats (`#right-35`), or pair narrow formula strips. Replace tall formulas by their `compact_latex` where the user agrees.
 5. **Table ↔ inline.** Use compact tables for parallel comparisons; pack tiny 2-row tables inline.
 6. **Under budget** (< 0.85 × target): offer worked-problem steps, formula summaries or larger diagrams.
 
@@ -139,8 +181,9 @@ Unless the user explicitly asked for a non-interactive run, STOP after `estimate
    ```bash
    python3 "<skill_dir>/scripts/build.py" verify "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>
    ```
-   - **Real page check (opt-in, macOS + Microsoft Word):** `verify ... --render` measures the real layout in Word (`page_fit_source: "microsoft_word_render"`). Word starts hidden in the background, opens a copy from its own sandbox folder (no file-access prompt) and quits again if it was not already running; it takes about 5 s. `render.filled_pages` shows where the last text ends (e.g. `0.995`) and `render.spare_lines_approx` how many lines are left (negative = overflow). Offer it when the result is borderline; do not run it without the user's agreement.
+   - **Real page check (opt-in, macOS + Microsoft Word):** `verify ... --render` measures the real layout in Word (`page_fit_source: "microsoft_word_render"`). It opens a copy from Word's sandbox folder (no file-access prompt); if Word is not running it starts hidden and quits afterwards, but if the user has Word open the copy opens inside their session, which interrupts them. `render.filled_pages` shows where the last text ends (e.g. `0.995`) and `render.spare_lines_approx` how many lines are left (negative = overflow). Offer it when the result is borderline; do not run it without the user's agreement.
    - Without `--render`, page fit comes from the line model, which is accurate to about ±0.025 pages. If `page_fit_source` is `line_model_estimate_uncertain`, tell the user the result is borderline and ask them to check in Word, or trim a few lines.
+   - Do not run `--render` / `render` without the user's explicit agreement at that moment: it drives the user's Microsoft Word and can interrupt their work.
    - `all_passed` covers structural checks only: valid OpenXML, landscape, 4 columns, image/table bounds, page fit. Style heuristics are in `style_warnings`; pass them on as suggestions, not failures.
    - If the sheet overflows, go back to Phase 3 with the measured overflow (`spare_lines_approx`) and ask what to trim.
 3. Report pages, last-column fill, images, tables, any style warnings, and a clickable `file://` link.

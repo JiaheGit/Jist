@@ -18,7 +18,7 @@ Never apply aggressive content deletions or Level-2 abbreviations silently unles
 3. **Compact Code/SQL**: Pack standalone trivial delimiters (`BEGIN`, `END;`, `END IF;`, `AS $$`, `)`, `);`) onto adjacent code lines.
 4. **No Left+Right Floating Image Pinch**: Keep consecutive side-wrapped images on the **same side** (`#right-35`) and attach `#full` diagrams directly to their heading paragraph.
 
-## The 6 Length Adjustment Levers
+## The Length Adjustment Levers
 1. **Pass-1 Lossless Tightening, Style Normalization & Tier-1 Symbols**: Automatically removes filler phrases, strips bullet walls (`>8%` bullets), binds Orange with Italics, and applies standard symbols (`&`, `vs.`, `e.g.`).
 2. **Level-2 Custom Abbreviations (User-Approved & Definition-Safe)**: Present the candidate table from `estimate` and apply approved terms (`apply_abbreviations_to_md` automatically shields both `Full Term (ABBR)` and `ABBR (Full Term)` parenthetical definitions):
    ```bash
@@ -27,5 +27,7 @@ Never apply aggressive content deletions or Level-2 abbreviations silently unles
    `abbr.json` holds ONLY the user-approved `{"Full Term": "ABBR"}` pairs. Use `--apply-default-tier2` only if the user approved the whole default list. A previous draft is saved as `draft.pre-condense.md`.
 3. **Low-Yield Content Pruning**: Suggest specific background definitions or multi-line examples to remove via `patch-chat` or direct edits.
 4. **Orphan-Tail & Inline Run-On Line Packing**: Merge fragmented short lines or tighten paragraphs whose final wrapped line uses `<25%` of the column width.
-5. **Image Layout Compression**: Convert standalone images into tight-wrapped floating side images (`#right-35`) or pair narrow formula strips side-by-side.
-6. **Under-Budget Expansion**: If the draft is under budget (`<0.85` pages), offer to add worked exam problem templates or formula checklists.
+5. **Image Layout Compression**: Crop blank screenshot margins with `trim-images` (content keeps its size). Convert standalone images into tight-wrapped floating side images (`#right-35`) or pair narrow formula strips side-by-side.
+6. **Formula & Picture Compaction**: Offer `compact_latex` for tall formulas from `estimate.math.tall_formulas_sample` (e.g. a stacked fraction as `a/b`), and swap formula/table pictures for typed text only where `transcribe-check` shows `lines_saved > 0` and the user approved the transcription.
+7. **Merge Repeats**: Resolve `redundancy` findings the user chose to merge (keep the fuller wording, one definition per term).
+8. **Under-Budget Expansion**: If the draft is under budget (`<0.85` pages), offer to add worked exam problem templates or formula checklists.

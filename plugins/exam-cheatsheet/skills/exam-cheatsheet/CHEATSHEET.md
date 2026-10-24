@@ -46,12 +46,17 @@ The line model is accurate to about ±0.025 pages against real Word layout; `ver
 | **6. Black bold phrase** | Black bold | `__Bold Phrase__`, or `[b:text]` for identifier-like text | `__Exam tip__: show units` |
 | **7. Subscript / superscript** | `vertAlign` | `~sub~` / `^sup^` (no spaces inside) | `H~2~O`, `x^2^`, `σ^2^` |
 | **8. Literal text** | Plain | `` `code span` `` or `\+ \* \_ \~ \^` | `` `SELECT * FROM t` ``, `\~5%` |
+| **9. Formula** | Native Word equation (Cambria Math) | `$LaTeX$` | `$\hat{\beta}_1 = \frac{\sum (x_i-\bar{x})(y_i-\bar{y})}{\sum (x_i-\bar{x})^2}$` |
+| **10. Note to the AI** | Never printed | `<!-- ai-note: … -->` (from Word: a paragraph typed as `# …` / `## …`) | `<!-- ai-note (section): prof stressed this, keep examples -->` |
 
 **Parsing rules**
 - Blank lines are ignored; they never become empty Word lines.
 - A marker that directly follows a letter or digit is literal: `C++`, `2**10`, `x~1`, `my__var` need no escaping.
 - `~` / `^` pairs with whitespace inside are literal: `~5 to ~10 units` stays as typed.
 - Lowercase identifiers in double underscores (`__init__`, `__name__`) are literal; use `[b:...]` if you really want such text in black bold.
+- Formulas: `$…$` opens on a non-space and closes on a non-space not followed by a digit, so `costs $5 and $10` stays text. `$$…$$`, `\(…\)` and `\[…\]` are not parsed: `math-scan --apply` rewrites them (and bare LaTeX) to `$…$`. Supported LaTeX: `\frac` `\sfrac` `\sqrt[n]{}` `_` `^` `\sum` `\prod` `\int` (limits beside the symbol), `\hat` `\bar` `\tilde` `\vec` `\dot` `\overline`, `\left( … \right)`, `\text{}` `\mathrm{}` `\mathbf{}`, `\log` `\max` `\lim` …, `cases`, `matrix`/`pmatrix`/`bmatrix`/`vmatrix`, Greek letters, common operators and arrows; Unicode symbols may be typed directly. Unknown commands print literally and are reported by `math-scan`.
+- Formula height: plain symbols and simple sub/superscripts fit the normal exact line. A paragraph with a taller formula (stacked fraction, root over a fraction, cases, matrix) gets an exact line height sized to its tallest formula plus "space after" for the part below the baseline, so nothing is clipped or overprinted (checked in Word PDF output). That height applies to every printed line of the paragraph, so put a tall formula in a short paragraph. `estimate` counts it (within ~0.02 pages of Word on a formula-heavy test sheet). Never use an "at least" line for math: Word then gives every such line ~2.2 lines. `a/b` keeps a fraction on one line.
+- Comment lines (`<!-- … -->`) never print and count zero lines.
 - Tables: `| a | b |` rows with a `| --- |` separator; write `\|` for a literal pipe in a cell. `<!-- table-cols: 1100,2740 -->` above a table sets column widths (they must sum to 3840).
 
 ---

@@ -16,11 +16,14 @@ Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
                (Definition-safe Tier-2 abbreviations, cleaned DEFAULT_TIER2_ABBRS,
                 --image-map "insert_after" new-line insertion, and rebuilding Opus & AGY drafts)
 - Situation 6: Generic non-sample inputs (overfitting guard); fully self-contained, runs anywhere.
+- Situation 7: $LaTeX$ -> Word equations, pasted LaTeX, typed #/## AI notes, order diagnostics + reorder,
+               redundancy, picture-vs-typed checks and screenshot margin trimming; fully self-contained.
 
 Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
 the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
 
-Set CHEATSHEET_TEST_RENDER=1 (macOS + Microsoft Word) to also lay the Situation 1/2 rebuilds out in Word
+Set CHEATSHEET_TEST_RENDER=1 (macOS + Microsoft Word; it opens documents in a running Word, so only when Word
+is not in use) to also lay the Situation 1/2 rebuilds out in Word
 and check that the line-model estimate stays within 0.05 pages of the real layout.
 """
 
@@ -776,6 +779,165 @@ def test_situation_6_generic_non_sample_inputs(work_root: Path) -> dict:
     return {"situation": "Situation 6: Generic Non-Sample Inputs", "passed": not failed, "checks": checks}
 
 
+def test_situation_7_formulas_structure_review(work_root: Path) -> dict:
+    """
+    SITUATION 7: $LaTeX$ -> native Word equations (build, extract round-trip, condense safety, height model),
+    LaTeX pasted without delimiters, the user's typed #/## notes to the AI in a Word draft, section order
+    diagnostics + lossless reorder, redundancy detection, and the picture-vs-typed space check.
+    Fully self-contained.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 7: Formulas, AI Notes, Order & Redundancy Review")
+    print("=" * 72)
+    sit7 = work_root / "situation7_review"
+    (sit7 / "assets").mkdir(parents=True, exist_ok=True)
+    write_synthetic_png(sit7 / "assets" / "mean_formula.png", 600, 90)
+    write_synthetic_png(sit7 / "assets" / "mean_copy.png", 600, 90)
+    checks = {}
+    M = engine.M_NS
+
+    # 1. Formulas build as <m:oMath>, survive extract-docx, and money amounts stay text
+    draft = sit7 / "draft.md"
+    draft.write_text(
+        "# Week 3: Hypothesis Testing\n"
+        "<!-- ai-note (section): exam focuses on p-values -->\n"
+        "***Type I error***: reject a true H~0~; uses the Standard Error.\n"
+        "***z statistic***: $z = \\frac{\\bar{x}-\\mu}{\\sigma/\\sqrt{n}}$ and it costs $5 and $10 to print.\n"
+        "# Week 1: Course Overview\n"
+        "***Sample Mean***: the average of observations, an unbiased estimator of the population mean.\n"
+        "# Week 2: Sampling Distributions\n"
+        "***Standard Error***: standard deviation of a sampling distribution; shrinks with n.\n"
+        "***Sample Mean***: average of the observations, an unbiased estimator of the population mean.\n"
+        "| Case | Rule |\n| --- | --- |\n| piecewise | $f(x)=\\begin{cases} 1 & x>0 \\\\ 0 & \\text{else}\\end{cases}$ |\n"
+        "The mean is \\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i for a sample.\n"
+        "![](assets/mean_formula.png#inline)\n",
+        encoding="utf-8")
+    out_docx = sit7 / "formulas.docx"
+    engine.compile_draft_to_docx(draft, out_docx, engine.DEFAULT_TEMPLATE, "auto", 1)
+    with zipfile.ZipFile(out_docx) as z:
+        doc = ET.fromstring(z.read("word/document.xml"))
+    omaths = doc.findall(f".//{{{M}}}oMath")
+    checks["equations_built"] = len(omaths) == 2
+    checks["fraction_is_native"] = doc.find(f".//{{{M}}}f") is not None and doc.find(f".//{{{M}}}rad") is not None
+    texts = "".join(t.text or "" for t in doc.iter(f"{{{engine.NS['w']}}}t"))
+    checks["money_stays_text"] = "costs $5 and $10" in texts
+    w = engine.NS["w"]
+    # Tall formulas get their own exact line (never "atLeast": Word then jumps to ~2.2 lines for any formula)
+    spacings = list(doc.iter(f"{{{w}}}spacing"))
+    checks["tall_formula_line_grows"] = (all(sp.get(f"{{{w}}}lineRule") in ("exact", "auto") for sp in spacings)
+                                         and any(int(sp.get(f"{{{w}}}line", "0")) > 140 for sp in spacings))
+    back = engine.extract_docx_to_draft(out_docx, sit7 / "back")
+    back_md = (sit7 / "back" / "draft.md").read_text(encoding="utf-8")
+    checks["equation_round_trip"] = "$z=\\frac{\\bar{x}-μ}{σ/\\sqrt{n}}$" in back_md and "\\begin{cases}" in back_md
+    ver = engine.verify_docx(out_docx, 1)
+    checks["verify_counts_equations"] = ver["metrics"]["equations_count"] == 2 and ver["all_passed"]
+    checks["verify_flags_raw_latex"] = "no_raw_latex_text" in ver["style_warnings"]
+
+    # 2. Height model: a plain formula costs nothing extra, stacked forms do, compact a/b form is offered
+    checks["simple_formula_no_extra"] = engine.math_extra_lines("x_i^2 + \\sigma^2") == 0
+    checks["stacked_formula_extra"] = engine.math_extra_lines("\\frac{a+b}{c+d}") > 0
+    checks["compact_is_linear"] = engine.compact_latex("\\frac{a+b}{2}") == "{(a+b)/2}" \
+        and engine.math_extra_lines(engine.compact_latex("\\frac{a+b}{2}")) == 0
+    est = engine.estimate_markdown_lines(draft.read_text(encoding="utf-8"), sit7)
+    checks["estimate_reports_math"] = est["math"]["formulas"] == 2 and est["math"]["unwrapped_latex_lines"]
+    # 3. Condense / abbreviations never edit inside a formula; the "***A***: x **b**" bold bug stays fixed
+    cond, _ = engine.apply_pass1_light_condense("Use $\\text{in order to} x^2$ in order to win.\n")
+    checks["condense_skips_math"] = cond.strip() == "Use $\\text{in order to} x^2$ to win."
+    ab, _ = engine.apply_abbreviations_to_md("Standard Error (SE) and $\\text{Standard Error}$; Standard Error.\n",
+                                             {"Standard Error": "SE"})
+    checks["abbr_skips_math"] = ab.strip() == "Standard Error (SE) and $\\text{Standard Error}$; SE."
+    bold, _ = engine.apply_pass1_light_condense("***Variance***: x and **bold** here\n")
+    checks["bold_normalize_fixed"] = bold.strip() == "***Variance***: x and ***bold*** here"
+
+    # 4. LaTeX pasted from an AI chat without $ is found and wrapped; prose with snake_case is not
+    ms = engine.math_scan(draft, apply=True)
+    fixed = draft.read_text(encoding="utf-8")
+    checks["bare_latex_wrapped"] = "$\\bar{x} = \\frac{1}{n}\\sum_{i=1}^{n} x_i$ for a sample" in fixed and ms["applied"]
+    checks["bare_latex_no_false_positive"] = engine.find_bare_latex("rename my_var in C:\\Users folder") == []
+    checks["alt_delimiters_normalized"] = engine.normalize_math_delimiters("\\(a^2\\) and $$b$$ and \\[c\\]")[0] == "$a^2$ and $b$ and $c$"
+
+    # 5. Typed "#"/"##" paragraphs in a Word draft become AI notes; Word Heading styles stay headings
+    notes_docx = sit7 / "notes.docx"
+    shutil.copy2(out_docx, notes_docx)
+    with zipfile.ZipFile(notes_docx) as z:
+        parts = {n: z.read(n) for n in z.namelist()}
+    xml = parts["word/document.xml"].decode("utf-8")
+    note_p = ('<w:p><w:r><w:t xml:space="preserve">## check this formula, slide had a typo</w:t></w:r></w:p>'
+              '<w:p><w:r><w:t xml:space="preserve"># keep this whole week short</w:t></w:r></w:p>'
+              '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Week 4: Regression</w:t></w:r></w:p>')
+    xml = xml.replace("<w:sectPr", note_p + "<w:sectPr", 1)
+    parts["word/document.xml"] = xml.encode("utf-8")
+    with zipfile.ZipFile(notes_docx, "w") as z:
+        for n, data in parts.items():
+            z.writestr(n, data)
+    ex = engine.extract_docx_to_draft(notes_docx, sit7 / "notes_work")
+    notes_md = (sit7 / "notes_work" / "draft.md").read_text(encoding="utf-8")
+    checks["typed_hash_becomes_note"] = ("<!-- ai-note (subsection): check this formula, slide had a typo -->" in notes_md
+                                         and "<!-- ai-note (section): keep this whole week short -->" in notes_md
+                                         and len(ex["ai_notes"]) == 2)
+    checks["heading_style_still_heading"] = "\n# Week 4: Regression" in notes_md
+    notes_docx_built = sit7 / "notes_rebuilt.docx"
+    engine.compile_draft_to_docx(sit7 / "notes_work" / "draft.md", notes_docx_built, engine.DEFAULT_TEMPLATE, "auto", 1)
+    with zipfile.ZipFile(notes_docx_built) as z:
+        checks["notes_never_printed"] = b"slide had a typo" not in z.read("word/document.xml")
+
+    # 6. Order diagnostics + lossless reorder
+    outline = engine.outline_draft(draft)
+    od = outline["order_diagnostics"]
+    checks["sequence_shuffled_detected"] = bool(od["sequence_issues"]) and od["sequence_issues"][0]["ids_in_course_order"] == ["S2", "S3", "S1"]
+    checks["overview_late_detected"] = any(o["id"] == "S2" for o in od["overview_sections_late"])
+    checks["forward_reference_detected"] = any(f["term"] == "Standard Error" for f in od["forward_references"])
+    checks["outline_lists_notes"] = outline["ai_notes"] and outline["ai_notes"][0]["note"] == "exam focuses on p-values"
+    before = sorted(l for l in draft.read_text(encoding="utf-8").splitlines() if l.strip())
+    bad = engine.reorder_draft(draft, ["S2", "S2"])
+    re_res = engine.reorder_draft(draft, ["S2", "S3", "S1"])
+    after_md = draft.read_text(encoding="utf-8")
+    checks["reorder_rejects_bad_spec"] = not bad["applied"] and len(bad["errors"]) == 2
+    checks["reorder_lossless"] = re_res["applied"] and sorted(l for l in after_md.splitlines() if l.strip()) == before
+    checks["reorder_course_order"] = after_md.index("# Week 1") < after_md.index("# Week 2") < after_md.index("# Week 3")
+    checks["table_and_image_moved_with_section"] = after_md.index("| Case | Rule |") < after_md.index("# Week 3")
+
+    # 7. Redundancy candidates: near-duplicate definition, term defined twice, identical images
+    (sit7 / "assets" / "mean_copy.png").write_bytes((sit7 / "assets" / "mean_formula.png").read_bytes())
+    draft.write_text(after_md + "![](assets/mean_copy.png#right-30) Copy of the mean figure.\n", encoding="utf-8")
+    red = engine.find_redundancy(draft)
+    checks["near_duplicate_found"] = any("Sample Mean" in d["a"]["preview"] for d in red["near_duplicate_paragraphs"])
+    checks["term_defined_twice_found"] = any(t["term"] == "Sample Mean" for t in red["terms_defined_more_than_once"])
+    checks["identical_images_found"] = any("identical_files" in r for r in red["repeated_images"])
+
+    # 8. Picture vs typed: a full-width formula picture is replaced only because it saves lines
+    swaps = [{"image": "assets/mean_formula.png", "text": "$\\bar{x} = \\frac{1}{n}\\sum x_i$"},
+             {"image": "assets/mean_copy.png",
+              "text": "| a | b |\n| --- | --- |\n" + "\n".join(f"| {i} | {i} |" for i in range(12))}]
+    tc = engine.transcribe_check(draft, swaps, apply=True)
+    final_md = draft.read_text(encoding="utf-8")
+    checks["formula_picture_swapped"] = tc["swaps"][0]["decision"] == "use_text" and "<!-- transcribed-from: assets/mean_formula.png -->" in final_md
+    checks["long_table_keeps_picture"] = tc["swaps"][1]["decision"] == "keep_picture" and "mean_copy.png#right-30" in final_md
+    checks["picture_file_kept"] = (sit7 / "assets" / "mean_formula.png").exists()
+
+    # 9. Blank screenshot margins are cropped; content keeps its printed size; solid images are left alone
+    trim_dir = sit7 / "trim"
+    (trim_dir / "assets").mkdir(parents=True, exist_ok=True)
+    rows = [bytes(b"\xff" * 3 * 100 + (b"\x20" * 3 * 200 if 40 <= y < 120 else b"\xff" * 3 * 200) + b"\xff" * 3 * 100)
+            for y in range(200)]
+    import image_trim
+    image_trim.write_png(trim_dir / "assets" / "shot.png", {"width": 400, "height": 200, "depth": 8, "color_type": 2,
+                                                              "pixel_bytes": 3, "rows": rows, "extra": []}, (0, 0, 400, 200))
+    write_synthetic_png(trim_dir / "assets" / "solid.png", 200, 100)
+    (trim_dir / "draft.md").write_text("![](assets/shot.png#right-40) ***Chart***: text beside it\n"
+                                       "![](assets/solid.png#right-30) solid grey\n", encoding="utf-8")
+    tr = engine.trim_images(trim_dir / "draft.md", apply=True, pad_px=0)
+    trimmed_md = (trim_dir / "draft.md").read_text(encoding="utf-8")
+    checks["trim_crops_margins"] = engine.get_image_dimensions(trim_dir / "assets" / "shot.png") == (200, 80)
+    checks["trim_keeps_content_size"] = "shot.png#right-20)" in trimmed_md and "solid.png#right-30)" in trimmed_md
+    checks["trim_keeps_original"] = (trim_dir / "assets" / "_untrimmed" / "shot.png").exists() and tr["lines_saved"] >= 0
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Review Checks]   {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 7: Formulas, AI Notes, Order & Redundancy Review", "passed": not failed,
+            "checks": {k: bool(v) for k, v in checks.items()}}
+
+
 def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
     print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
     return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
@@ -828,6 +990,7 @@ def main():
     results.append(_skipped("Situation 5", missing5) if missing5 else test_situation_5_4model_feedback_and_anti_gap(work_root))
 
     results.append(test_situation_6_generic_non_sample_inputs(work_root))
+    results.append(test_situation_7_formulas_structure_review(work_root))
 
     if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
         rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]

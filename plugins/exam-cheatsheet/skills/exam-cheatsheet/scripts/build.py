@@ -11,6 +11,9 @@ Zero-dependency Python 3 script for:
 6. build         : Compile draft.md + assets/ into 4-column A4 Landscape Microsoft Word (.docx)
 7. verify        : Validate generated .docx structure, page fit, image bounds, tables, and 3-color hierarchy
 8. render        : Measure real page count / fill by laying the .docx out in Microsoft Word (macOS)
+9. outline / reorder / redundancy : structure review (section order, AI notes, repeated content)
+10. math-scan / transcribe-check  : LaTeX formulas ($...$ -> native Word equations) and picture-vs-typed space check
+11. trim-images  : crop blank margins off screenshots (content keeps its printed size)
 """
 
 import argparse
@@ -28,6 +31,9 @@ import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from latex_omml import (M_NS, latex_to_omml, omml_to_latex, measure_latex, compact_latex, latex_plain_text,
+                        normalize_math_delimiters, wrap_bare_latex, find_bare_latex)
+
 # ============================================================================
 # OpenXML Namespaces & Design Constants (4-Column A4 Landscape Template)
 # ============================================================================
@@ -40,6 +46,7 @@ NS = {
     "pic": "http://schemas.openxmlformats.org/drawingml/2006/picture",
     "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
     "w14": "http://schemas.microsoft.com/office/word/2010/wordml",
+    "m": M_NS,
 }
 
 for k, v in NS.items():
@@ -285,8 +292,10 @@ def _iter_paragraph_runs(p_el):
     """Yield every visible <w:r> of a paragraph, including runs nested in hyperlinks / tracked insertions."""
     for child in p_el:
         ctag = child.tag.split("}")[-1]
-        if ctag == "r":
+        if ctag == "r" or (ctag == "oMath" and child.tag.startswith(f"{{{M_NS}}}")):
             yield child
+        elif ctag == "oMathPara":
+            yield from (c for c in child if c.tag == f"{{{M_NS}}}oMath")
         elif ctag in _RUN_CONTAINER_TAGS:
             yield from _iter_paragraph_runs(child)
 
@@ -338,8 +347,17 @@ def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_c
 
     img_tags = []
     run_chunks = []
+    raw_text_parts = []  # the characters the user typed, before any formatting -> Markdown conversion
 
     for child in _iter_paragraph_runs(p_el):
+        if child.tag == f"{{{M_NS}}}oMath":
+            # Word equations come back as $LaTeX$ so they rebuild as native equations
+            latex = omml_to_latex(child)
+            if latex:
+                # \x02 / \x03 mark the formula edges; they become a space only where the $ would otherwise
+                # touch a word or digit (a "$" glued to a letter is not parsed as math)
+                run_chunks.append(f"\x02${latex}$\x03")
+            continue
         rPr = child.find("w:rPr", NS)
         b = rPr is not None and rPr.find("w:b", NS) is not None
         i = rPr is not None and rPr.find("w:i", NS) is not None
@@ -406,11 +424,24 @@ def extract_paragraph_md_and_images(p_el, rid_map, assets_rel_dir: str, source_c
             elif ntag in ("br", "tab", "cr"):
                 t_parts.append(" ")
         t_text = "".join(t_parts)
+        raw_text_parts.append(t_text)
         if t_text:
             run_chunks.append(format_run_to_md(t_text, color, b, i, u, vert))
 
-    md_text = merge_adjacent_markers("".join(run_chunks))
+    joined = "".join(run_chunks)
+    joined = re.sub(r"\x03(?=[\w$])", " ", re.sub(r"(?<=[\w$])\x02", " ", joined)).replace("\x02", "").replace("\x03", "")
+    md_text = merge_adjacent_markers(joined)
     heading_level = _heading_level_from_style(pStyle)
+    # A paragraph the user TYPED as "# ..." / "## ..." (not a Word heading style) is a note to the AI about
+    # its section: kept as a hidden comment, never printed. "#" = the whole section, "##" = this sub-topic.
+    # Only literally typed "#" counts: format_run_to_md also emits "#"/"##" for bold/blue heading runs.
+    typed = "".join(raw_text_parts).strip() if not in_table and not heading_level else ""
+    m_note = re.match(r"^(#{1,6})\s*(.*)$", typed, re.S)
+    if m_note and m_note.group(2).strip():
+        scope = "section" if len(m_note.group(1)) == 1 else "subsection"
+        note = m_note.group(2).strip().replace("--", "\u2013")
+        note_line = f"<!-- ai-note ({scope}): {note} -->"
+        return f"{' '.join(img_tags)}\n{note_line}" if img_tags else note_line
     if not in_table and heading_level and md_text.strip() and not md_text.lstrip().startswith("#"):
         md_text = ("# " if heading_level == 1 else "## ") + md_text.strip()
     if not in_table and (numPr is not None or pStyle == "ListParagraph"):
@@ -493,6 +524,7 @@ def extract_docx_to_draft(docx_path: Path, output_dir: Path) -> dict:
         "extracted_images": image_count,
         "extracted_tables": table_count,
         "source_columns": source_cols,
+        "ai_notes": [l for ln in lines_out for l in ln.split("\n") if l.startswith("<!-- ai-note")],
     }
 
 
@@ -762,6 +794,24 @@ def split_md_images_and_text(line: str):
     return imgs, clean_text
 
 
+_MATH_SHIELD_RE = re.compile(r"(?<![\\$\w])\$(?=\S)(?:[^$\\]|\\.)+?(?<=\S)\$(?![\d$])")
+
+
+def shield_math(txt: str) -> tuple:
+    """Swap $...$ formulas for placeholders so text rewrites (bold fixes, phrase tightening, abbreviations)
+    never edit LaTeX. Returns (shielded_text, saved_formulas)."""
+    saved = []
+
+    def _keep(m):
+        saved.append(m.group(0))
+        return f"\x01{len(saved) - 1}\x01"
+    return _MATH_SHIELD_RE.sub(_keep, txt), saved
+
+
+def unshield_math(txt: str, saved: list) -> str:
+    return re.sub(r"\x01(\d+)\x01", lambda m: saved[int(m.group(1))], txt) if saved else txt
+
+
 def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) -> tuple:
     """
     Enforce the MGT4270 sample style rules on draft.md:
@@ -796,6 +846,7 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
             cleaned_lines.append(line)
             continue
         imgs, txt = split_md_images_and_text(line)
+        txt, math_saved = shield_math(txt)
         orig_txt = txt
 
         # 1. Fix broken cardinality/ratio highlights like **1**:N, ***1***:N, **M**:N, **1**:1
@@ -803,7 +854,8 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
         # Clean stray inner asterisks/underscores inside ***...*** or **...** (e.g. **_TG_OP_** -> ***TG_OP***)
         txt = re.sub(r"\*{2,3}[_*]+((?:(?!\*\*).)+?)[_*]+\*{2,3}", r"***\1***", txt)
         # 2. Bind all 2-asterisk **...** Orange Bold to 3-asterisk ***...*** Orange Bold-Italic (protecting ++**...**++ and existing ***...***)
-        txt = re.sub(r"(?<!\*)(?<!\+)\*\*((?:(?!\*\*).)+)\*\*(?!\*)(?!\+)", r"***\1***", txt)
+        # The opener must not be the tail of an existing ***Term*** closer, or "***A***: x **b**" became "***A***: x ***b**"
+        txt = re.sub(r"(?<![*+])\*\*(?!\*)((?:(?!\*\*).)+?)(?<!\*)\*\*(?![*+])", r"***\1***", txt)
         txt = re.sub(r"\*{4,}", "***", txt)
 
         # 3. Strip bullet wall if bullet ratio exceeds 8%
@@ -812,6 +864,7 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
 
         if txt != orig_txt:
             style_fixes += 1
+        txt = unshield_math(txt, math_saved)
 
         if imgs:
             cleaned_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
@@ -847,6 +900,7 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
                 rebalanced_lines.append(line)
                 continue
             imgs, txt = split_md_images_and_text(line)
+            txt, math_saved = shield_math(txt)
             orig_t = txt
             # Convert quoted code/SQL clauses like ***'COUNT(*)'*** or ***'INNER JOIN'*** to ++...++
             txt = re.sub(r"\*\*\*('[^']+'|`[^`]+`)\*\*\*", r"++\1++", txt)
@@ -866,6 +920,7 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
 
             if txt != orig_t:
                 style_fixes += 1
+            txt = unshield_math(txt, math_saved)
             if imgs:
                 rebalanced_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
             else:
@@ -885,6 +940,7 @@ def apply_pass1_light_condense(md_text: str) -> tuple:
             out_lines.append(line)
             continue
         imgs, txt = split_md_images_and_text(line)
+        txt, math_saved = shield_math(txt)
         orig_txt = txt
         for pat, rep in TIER1_VERBOSE_PHRASES:
             if rep == "" and pat[2:3].isupper():
@@ -895,6 +951,7 @@ def apply_pass1_light_condense(md_text: str) -> tuple:
         txt = re.sub(r"  +", " ", txt).strip()
         if txt != orig_txt:
             changes += 1
+        txt = unshield_math(txt, math_saved)
         if imgs:
             out_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
         else:
@@ -933,6 +990,7 @@ def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
             out_lines.append(line)
             continue
         imgs, txt = split_md_images_and_text(line)
+        txt, math_saved = shield_math(txt)
         shields = {}
         shield_idx = 0
 
@@ -981,6 +1039,7 @@ def apply_abbreviations_to_md(md_text: str, abbr_map: dict) -> tuple:
             txt = txt.replace(token, val)
         for token, val in shields.items():
             txt = txt.replace(token, val)
+        txt = unshield_math(txt, math_saved)
 
         if imgs:
             out_lines.append((" ".join(imgs) + (" " + txt if txt else "")).strip())
@@ -1497,6 +1556,9 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     orphan_tails = []
     total_images = 0
     total_tables = 0
+    formula_count = 0
+    tall_formulas = []
+    unwrapped_latex_lines = []
 
     idx = 0
     curr_table_cols = None
@@ -1508,6 +1570,10 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         m_tcols = re.match(r"<!--\s*table-cols:\s*([0-9,]+)\s*-->", stripped)
         if m_tcols:
             curr_table_cols = [int(x) for x in m_tcols.group(1).split(",") if x.strip().isdigit()]
+            idx += 1
+            continue
+        # Comments (AI notes, transcription markers) never reach the Word file
+        if stripped.startswith("<!--"):
             idx += 1
             continue
 
@@ -1539,7 +1605,11 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                         cell_cpl = max(10.0, cpl * (cw / float(COL_W_DXA)) - 2.0)
                         clean_c = strip_md_formatting(cell_txt.replace("<br>", " "))
                         c_len = effective_char_len(clean_c, resolved_lang)
-                        max_c_lines = max(max_c_lines, math.ceil(c_len / cell_cpl))
+                        cell_math = find_math_spans(cell_txt)
+                        formula_count += len(cell_math)
+                        cell_printed = math.ceil(c_len / cell_cpl)
+                        cell_lines = cell_printed + math_paragraph_extra_lines(cell_txt, cell_printed, preset)
+                        max_c_lines = max(max_c_lines, cell_lines)
                     total_lines += max_c_lines
                     curr_section["lines"] += max_c_lines
             curr_table_cols = None
@@ -1603,7 +1673,25 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                 "tail_fill_pct": round(last_line_fill * 100, 1),
             })
 
-        line_cost = p_lines + full_img_lines
+        math_extra = 0.0
+        # An exact formula line height applies to every printed line of the paragraph
+        math_extra = math_paragraph_extra_lines(clean_md, p_lines, preset)
+        for latex in find_math_spans(clean_md):
+            formula_count += 1
+            extra = math_extra_lines(latex, preset)
+            if extra > 0:
+                compact = compact_latex(latex)
+                tall_formulas.append({
+                    "line_number": idx + 1,
+                    "latex": latex,
+                    "extra_lines": round(extra, 2),
+                    "compact_latex": compact if compact != latex else None,
+                    "compact_extra_lines": round(math_extra_lines(compact, preset), 2),
+                })
+        if find_bare_latex(clean_md) or re.search(r"\\\(|\\\[|\$\$", clean_md):
+            unwrapped_latex_lines.append(idx + 1)
+
+        line_cost = p_lines + full_img_lines + math_extra
         total_lines += line_cost
         curr_section["lines"] += line_cost
         idx += 1
@@ -1662,6 +1750,12 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
             "and use ++Blue Underlined++ or plain black for sub-items."
         )
 
+    if unwrapped_latex_lines:
+        style_warnings.append(
+            f"LaTeX without $...$ delimiters on line(s) {unwrapped_latex_lines[:10]}: it would print as raw code. "
+            "Run `math-scan --apply` to wrap it."
+        )
+
     return {
         "language": resolved_lang,
         "preset_name": preset["name"],
@@ -1678,6 +1772,15 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         "total_tables": total_tables,
         "orphan_tail_count": len(orphan_tails),
         "orphan_tails_sample": orphan_tails[:8],
+        "math": {
+            "formulas": formula_count,
+            "tall_formulas": len(tall_formulas),
+            "extra_lines_from_tall_formulas": round(sum(t["extra_lines"] for t in tall_formulas), 1),
+            "lines_saved_if_compacted": round(sum(t["extra_lines"] - t["compact_extra_lines"]
+                                                  for t in tall_formulas if t["compact_latex"]), 1),
+            "tall_formulas_sample": tall_formulas[:12],
+            "unwrapped_latex_lines": unwrapped_latex_lines,
+        },
         "style_diagnostics": {
             "body_paragraphs": body_para_count,
             "bullet_lines": bullet_line_count,
@@ -1853,6 +1956,7 @@ def make_drawing_run(img_info: dict, rid: str, doc_pr_id: int, preset: dict):
 # use [b:...] for black bold in that case. `code spans` and backslash escapes (\+ \* \_ \~ \^) are always literal.
 TOKEN_RE = re.compile(
     r"(`[^`]+`"
+    r"|(?<![\\$\w])\$(?=\S)(?:[^$\\]|\\.)+?(?<=\S)\$(?![\d$])"
     r"|\\[*+_~^\[\]`|]"
     r"|(?<![A-Za-z0-9+])\+\+\*\*(?:(?!\*\*\+\+).)+\*\*\+\+"
     r"|(?<![A-Za-z0-9+])\+\+(?=\S)(?:(?!\+\+).)+?\+\+(?![A-Za-z0-9])"
@@ -1868,6 +1972,8 @@ def _classify_token(part: str):
     """Return (rendered_text, style) for one TOKEN_RE.split() piece; style is None for plain text."""
     if part.startswith("`") and part.endswith("`") and len(part) >= 2:
         return part[1:-1], None
+    if part.startswith("$") and part.endswith("$") and len(part) >= 3:
+        return latex_plain_text(part[1:-1]), {"math": part[1:-1]}
     if len(part) == 2 and part.startswith("\\"):
         return part[1], None
     if part.startswith("++**") and part.endswith("**++"):
@@ -1897,13 +2003,68 @@ def _token_inner_text(part: str) -> str:
     return _classify_token(part)[0]
 
 
+# Word math is set in Cambria Math at the body size. A formula up to MATH_EXACT_MAX_EM tall (plain symbols,
+# simple sub/superscripts, like vertAlign text) fits the normal exact 7pt / 6pt line. A taller one (stacked
+# fraction, root over a fraction, cases, matrix) gets its own exact line height computed from the formula:
+# measured in Word, an "at least" line jumps to Cambria Math's natural height (~2.2 body lines) for ANY such
+# formula, while an exact line sized to the formula prints it unclipped in fewer lines.
+# Word keeps the baseline near the bottom of an exact line (body-text descent below it), so the part of a
+# formula that hangs lower than that would overprint the next paragraph: it is reserved as "space after".
+MATH_EXACT_MAX_EM = 1.3
+MATH_LINE_SCALE = 1.05   # safety factor on the measured formula box (checked against Word PDF output)
+_TEXT_DESCENT_EM = 0.22
+
+
+def math_spacing_dxa(text: str, preset: dict):
+    """(exact line height, space after) in dxa for a paragraph holding tall formulas, or None if it fits."""
+    boxes = [measure_latex(m) for m in find_math_spans(text)]
+    if not boxes or max(b["height_em"] for b in boxes) <= MATH_EXACT_MAX_EM:
+        return None
+    font_dxa = int(preset["sz_half_pt"]) * 10  # half-points -> twentieths of a point
+    ascent = max([0.72] + [b["ascent_em"] for b in boxes])
+    descent = max([_TEXT_DESCENT_EM] + [b["descent_em"] for b in boxes])
+    # The line holds the ascent; a descent deeper than body text goes into the next line's spare top room
+    # (inside the paragraph, since ascent - 0.72 >= descent - 0.22 for centred formulas) or into "space after".
+    line = max(preset["line_dxa"], int(math.ceil((ascent + _TEXT_DESCENT_EM) * font_dxa * MATH_LINE_SCALE)))
+    after = int(math.ceil(max(0.0, descent - _TEXT_DESCENT_EM) * font_dxa * MATH_LINE_SCALE))
+    return line, after
+
+
+def math_line_dxa(text: str, preset: dict):
+    """Exact line height (dxa) for a paragraph holding tall formulas, or None when the normal line fits."""
+    sp = math_spacing_dxa(text, preset)
+    return sp[0] if sp else None
+
+
+def math_paragraph_extra_lines(text: str, printed_lines: int, preset: dict) -> float:
+    """Body lines a paragraph costs beyond printed_lines because of its tall formulas."""
+    sp = math_spacing_dxa(text, preset)
+    if not sp:
+        return 0.0
+    line, after = sp
+    return max(1, printed_lines) * (line / float(preset["line_dxa"]) - 1.0) + after / float(preset["line_dxa"])
+
+
+def find_math_spans(text: str) -> list:
+    """LaTeX sources of all $...$ formulas in a line (code spans and escapes excluded)."""
+    return [part[1:-1] for part in TOKEN_RE.split(text)
+            if part and part.startswith("$") and part.endswith("$") and len(part) >= 3]
+
+
+def math_extra_lines(latex: str, preset: dict = None) -> float:
+    """Extra body lines a formula costs on a one-line paragraph (0 when it fits the normal line)."""
+    return math_paragraph_extra_lines(f"${latex}$", 1, preset or PRESETS["en"])
+
+
 def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COLOR_BLACK, default_bold: bool = False):
     """Parse inline Markdown formatting tokens and append <w:r> elements to <w:p>."""
     for part in TOKEN_RE.split(md_str):
         if not part:
             continue
         text, style = _classify_token(part)
-        if style is None or "color" not in style:
+        if style and "math" in style:
+            p_el.append(latex_to_omml(style["math"], preset["sz_half_pt"])[0])
+        elif style is None or "color" not in style:
             # Plain text, code spans, escapes and sub/superscripts inherit the paragraph's default look
             p_el.append(make_text_run(text, preset, default_color, bold=default_bold, vert=(style or {}).get("vert", "")))
         else:
@@ -1945,7 +2106,11 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
     spacing = ET.SubElement(pPr, f"{{{NS['w']}}}spacing")
     if not in_table:
         spacing.set(f"{{{NS['w']}}}after", "0")
-    spacing.set(f"{{{NS['w']}}}line", str(preset["line_dxa"]))
+    # A tall formula sets its own exact line height ("at least" would give Cambria Math's ~2.2-line natural height)
+    math_sp = math_spacing_dxa(txt, preset)
+    spacing.set(f"{{{NS['w']}}}line", str(math_sp[0] if math_sp else preset["line_dxa"]))
+    if math_sp and math_sp[1]:
+        spacing.set(f"{{{NS['w']}}}after", str(math_sp[1]))
     # Never use lineRule="exact" on paragraphs containing <wp:inline> drawings, as Word clips inline images to 7pt!
     spacing.set(f"{{{NS['w']}}}lineRule", "auto" if inline_imgs else "exact")
     pPr.append(make_rPr(preset))
@@ -2412,6 +2577,10 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     # are flagged, so text such as "C++", "2**10" or "__init__" is not a false positive.
     full_rendered_text = "".join(t.text or "" for t in body.findall(".//w:t", NS))
     leftover_md = bool(re.search(r"\[blue-b:|\[orange:|\[b:|\*\*\*|\+\+\*\*|\*\*\+\+", full_rendered_text))
+    # LaTeX that reached the page as text (missing $...$) prints as code instead of an equation
+    raw_latex_in_text = bool(re.search(r"\\(?:frac|sum|sqrt|begin|left|right|alpha|beta|sigma|mu|bar|hat|cdot|times|le|ge)\b",
+                                       full_rendered_text))
+    equations_count = len(body.findall(".//m:oMath", NS))
 
     # Check image widths fit within column width (2,444,750 EMU)
     oversized_images = 0
@@ -2472,6 +2641,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "orange_selective_vs_blue_underline": underlines_count >= max(5, int((orange_bold_italic_runs + orange_bold_non_italic_runs) * 0.4)),
         "bullet_ratio_within_limit": bullet_ratio <= 0.08,
         "has_underlined_emphasis": underlines_count >= 5,
+        "no_raw_latex_text": not raw_latex_in_text,
     }
     checks = {**structural_checks, **style_checks}
 
@@ -2487,6 +2657,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
             "media_files_count": len(media_files),
             "drawing_nodes_count": len(drawings),
             "tables_count": len(tables),
+            "equations_count": equations_count,
             "body_paragraphs_count": len(body_paras),
             "bullet_paragraphs_count": bullet_paras,
             "bullet_ratio_pct": round(bullet_ratio * 100.0, 1),
@@ -2499,6 +2670,638 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
             "estimated_pages": est["estimated_pages"],
         },
     }
+
+
+# ============================================================================
+# 8. STRUCTURE REVIEW: outline / reorder / redundancy / AI notes / math-scan / transcribe-check
+# ============================================================================
+# draft.md is parsed into a tree of "units": a heading line, a paragraph line, a table block or an AI note.
+# Blank lines stay with the unit above; other comments (table-cols, transcribed-from) stay with the unit below,
+# so moving a unit never separates a table from its column widths or an image from its paragraph.
+
+_SEQ_RE = re.compile(
+    r"(?i)\b(lecture|lec|week|wk|class|session|chapter|chap|ch|module|unit|topic|part|lesson|tutorial|tut|lab|seminar)"
+    r"\.?\s*(\d+)\b|^\s*([LWC])(\d+)\b"
+)
+_CN_NUM = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+           "十一": 11, "十二": 12, "十三": 13, "十四": 14, "十五": 15, "十六": 16}
+_SEQ_CN_RE = re.compile(r"第\s*(\d+|[一二三四五六七八九十]{1,3})\s*(讲|周|章|课|节|部分|单元|次课)")
+_OVERVIEW_RE = re.compile(r"(?i)\b(overview|introduction|intro|framework|big picture|roadmap|course map|outline|"
+                          r"structure|foundations?|basics)\b|概述|导论|总览|框架|绪论|引言|概论")
+# Orange aspect cues are not concepts, so they never count as "defined terms"
+_ASPECT_CUES = {"definition", "def", "why", "how", "example", "examples", "e.g.", "note", "notes", "trade-off",
+                "tradeoff", "exam trap", "exam tip", "assumptions", "assumption", "pros", "cons", "steps",
+                "formula", "key", "intuition", "limitations", "advantages", "disadvantages", "types", "goal",
+                "purpose", "process", "method", "result", "results", "summary", "warning", "tip", "idea"}
+_STOPWORDS = {"the", "a", "an", "of", "and", "or", "to", "in", "on", "for", "is", "are", "be", "by", "with",
+              "as", "at", "it", "its", "this", "that", "from", "if", "then", "than", "when", "which", "can",
+              "e.g.", "i.e.", "vs", "not", "no", "so", "we", "you", "all", "each", "per"}
+
+
+def _sequence_number(title: str):
+    m = _SEQ_RE.search(title)
+    if m:
+        return int(m.group(2) or m.group(4))
+    m = _SEQ_CN_RE.search(title)
+    if m:
+        raw = m.group(1)
+        return int(raw) if raw.isdigit() else _CN_NUM.get(raw)
+    return None
+
+
+def parse_draft_units(md_text: str) -> list:
+    """Split draft.md into units: {"kind": heading|para|table|note, "level", "lines", "line_no", "text"}."""
+    lines = md_text.splitlines()
+    units, pending = [], []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        s_line = line.strip()
+        if not s_line:
+            (units[-1]["lines"] if units else pending).append(line)
+            i += 1
+            continue
+        if s_line.startswith("<!--") and not s_line.startswith("<!-- ai-note"):
+            pending.append(line)
+            i += 1
+            continue
+        start = i + 1
+        if s_line.startswith("|"):
+            block = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                block.append(lines[i])
+                i += 1
+            unit = {"kind": "table", "level": 0, "lines": pending + block, "line_no": start,
+                    "text": " ".join(block)}
+        else:
+            _, txt = split_md_images_and_text(line)
+            m_h = re.match(r"^(#{1,6})\s+", txt)
+            if s_line.startswith("<!-- ai-note"):
+                unit = {"kind": "note", "level": 0}
+            elif m_h:
+                unit = {"kind": "heading", "level": len(m_h.group(1))}
+            else:
+                unit = {"kind": "para", "level": 0}
+            unit.update({"lines": pending + [line], "line_no": start, "text": line})
+            i += 1
+        pending = []
+        units.append(unit)
+    if pending:
+        units.append({"kind": "para", "level": 0, "lines": pending, "line_no": len(lines), "text": ""})
+    return units
+
+
+def build_draft_tree(md_text: str) -> dict:
+    """Nest units under headings. Ids: S1, S1.2 for headings; S1.2.p3 for paragraphs/tables/notes; S0 = preamble."""
+    root = {"id": "root", "kind": "root", "level": 0, "children": [], "lines": [], "title": ""}
+    preamble = {"id": "S0", "kind": "heading", "level": 0, "children": [], "lines": [], "title": "(before first heading)",
+                "line_no": 1, "text": ""}
+    stack = [root]
+    for u in parse_draft_units(md_text):
+        if u["kind"] == "heading":
+            while len(stack) > 1 and stack[-1]["level"] >= u["level"]:
+                stack.pop()
+            parent = stack[-1]
+            node = dict(u, children=[], title=strip_md_formatting(split_md_images_and_text(u["text"])[1]).strip())
+            parent["children"].append(node)
+            stack.append(node)
+        else:
+            parent = stack[-1]
+            if parent is root:
+                if not preamble["children"]:
+                    root["children"].insert(0, preamble)
+                parent = preamble
+            parent["children"].append(dict(u))
+    _assign_ids(root)
+    return root
+
+
+def _assign_ids(node, prefix=""):
+    h_count = p_count = 0
+    for child in node["children"]:
+        if child.get("id") == "S0":
+            continue
+        if child["kind"] == "heading":
+            h_count += 1
+            child["id"] = f"{prefix}{'.' if prefix else 'S'}{h_count}" if prefix else f"S{h_count}"
+            _assign_ids(child, child["id"])
+        else:
+            p_count += 1
+            child["id"] = f"{prefix or 'S0'}.p{p_count}"
+    if node.get("id") == "root":
+        for child in node["children"]:
+            if child.get("id") == "S0":
+                for k, g in enumerate(child["children"], 1):
+                    g["id"] = f"S0.p{k}"
+
+
+def _walk(node):
+    for c in node.get("children", []):
+        yield c
+        yield from _walk(c)
+
+
+def _node_lines(node) -> list:
+    out = list(node.get("lines", []))
+    for c in node.get("children", []):
+        out.extend(_node_lines(c))
+    return out
+
+
+def _unit_plain(unit) -> str:
+    if unit["kind"] == "table":
+        cells = [c for ln in unit["lines"] if ln.strip().startswith("|") for c in split_table_row(ln)
+                 if not re.fullmatch(r":?-+:?", c or "-")]
+        return strip_md_formatting(" ".join(cells).replace("<br>", " "))
+    return strip_md_formatting(split_md_images_and_text(unit["text"])[1]).strip()
+
+
+def _defined_terms(unit) -> list:
+    """Terms a unit defines: '***Term***:' / '***Term*** =' leads, 'Full Term (ABBR)', and heading titles."""
+    if unit["kind"] == "heading":
+        t = re.sub(r"::.*$", "", split_md_images_and_text(unit["text"])[1])
+        t = strip_md_formatting(re.sub(r"^#+\s*", "", t)).strip(" :")
+        t = re.sub(r"^(?:(?:week|lecture|chapter|class|session|module|unit|topic|part|lesson)\s*\d+\s*[:.\-–]\s*)",
+                   "", t, flags=re.I)
+        return [t] if 2 < len(t) <= 60 else []
+    _, txt = split_md_images_and_text(unit["text"])
+    terms = []
+    for m in re.finditer(r"\*\*\*((?:(?!\*\*\*).)+)\*\*\*\s*(?:[:=—–]|\(|is\b|are\b|means\b)", txt):
+        term = strip_md_formatting(m.group(1)).strip(" :")
+        if term.lower() not in _ASPECT_CUES and 2 < len(term) <= 60:
+            terms.append(term)
+    for full, _abbr in discover_defined_abbreviations(txt).items():
+        terms.append(full)
+    return terms
+
+
+def outline_draft(draft_path: Path, lang: str = "auto", include_paragraphs: bool = False) -> dict:
+    """Section map + ordering diagnostics + AI notes, for the structure review with the user."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    root = build_draft_tree(md_text)
+
+    def _summ(node, depth=0):
+        body = "\n".join(_node_lines(node))
+        est = estimate_markdown_lines(body, assets_base, lang) if body.strip() else {"total_lines": 0.0}
+        entry = {
+            "id": node["id"], "level": node["level"], "title": node.get("title", ""),
+            "line": node.get("line_no"), "est_lines": est["total_lines"],
+            "images": len(re.findall(r"!\[[^\]]*\]\(", body)),
+            "formulas": sum(len(find_math_spans(ln)) for ln in body.splitlines()),
+            "sequence_number": _sequence_number(node.get("title", "")),
+            "notes": [re.sub(r"^<!--\s*ai-note\s*(?:\(\w+\))?\s*:?\s*|\s*-->$", "", c["text"].strip())
+                      for c in node["children"] if c["kind"] == "note"],
+            "children": [],
+        }
+        for c in node["children"]:
+            if c["kind"] == "heading":
+                entry["children"].append(_summ(c, depth + 1))
+            elif include_paragraphs:
+                entry["children"].append({"id": c["id"], "kind": c["kind"], "line": c["line_no"],
+                                          "preview": _unit_plain(c)[:70]})
+        return entry
+
+    sections = [_summ(c) for c in root["children"]]
+
+    # 1. Numbered sibling sequences (Week 3, Week 1, Week 2 ...)
+    sequence_issues = []
+
+    def _check_siblings(parent_title, kids):
+        numbered = [(k["id"], k["sequence_number"]) for k in kids if k.get("sequence_number") is not None]
+        if len(numbered) >= 2:
+            nums = [n for _, n in numbered]
+            if nums != sorted(nums):
+                kind = "descending" if nums == sorted(nums, reverse=True) else "shuffled"
+                sequence_issues.append({
+                    "parent": parent_title or "(top level)", "order_found": nums, "pattern": kind,
+                    "ids_in_course_order": [i for i, _ in sorted(numbered, key=lambda x: x[1])],
+                })
+        for k in kids:
+            if k.get("children"):
+                _check_siblings(k["title"], [c for c in k["children"] if "level" in c])
+    _check_siblings("", sections)
+
+    # 2. Overview / framework sections that come after detail sections
+    overview_late = []
+    for node in [root] + [n for n in _walk(root) if n["kind"] == "heading"]:
+        kids = [c for c in node["children"] if c["kind"] == "heading" and c["id"] != "S0"]
+        for pos, k in enumerate(kids):
+            if pos > 0 and _OVERVIEW_RE.search(k["title"]):
+                overview_late.append({"id": k["id"], "title": k["title"], "position_among_siblings": pos + 1,
+                                      "suggest": f"move before {kids[0]['id']} ({kids[0]['title']})"})
+
+    # 3. Terms used before the unit that defines them
+    units = [u for u in _walk(root) if u["kind"] in ("heading", "para", "table")]
+    order = {id(u): k for k, u in enumerate(units)}
+    plain = [_unit_plain(u).lower() for u in units]
+    owner = {}
+    for n in _walk(root):
+        for c in n.get("children", []):
+            owner[id(c)] = n
+    forward_refs = []
+    seen_terms = set()
+    for u in units:
+        for term in _defined_terms(u):
+            key = term.lower()
+            if key in seen_terms:
+                continue
+            seen_terms.add(key)
+            pat = re.compile(rf"(?<![\w]){re.escape(key)}(?![\w])")
+            def_pos = order[id(u)]
+            for k in range(def_pos):
+                if pat.search(plain[k]) and owner.get(id(units[k])) is not owner.get(id(u)) and units[k] is not owner.get(id(u)):
+                    forward_refs.append({"term": term, "defined_in": u["id"], "defined_line": u["line_no"],
+                                         "first_used_in": units[k]["id"], "first_used_line": units[k]["line_no"]})
+                    break
+    notes = []
+    for c in _walk(root):
+        if c["kind"] == "note":
+            m_n = re.match(r"<!--\s*ai-note\s*(?:\((\w+)\))?\s*:?\s*(.*?)\s*-->", c["text"].strip(), re.S)
+            notes.append({"id": c["id"], "line": c["line_no"], "scope": (m_n.group(1) if m_n else None) or "section",
+                          "section": owner[id(c)].get("id"), "section_title": owner[id(c)].get("title", ""),
+                          "note": m_n.group(2) if m_n else c["text"]})
+    return {
+        "draft_path": str(draft_path),
+        "sections": sections,
+        "ai_notes": notes,
+        "order_diagnostics": {
+            "sequence_issues": sequence_issues,
+            "overview_sections_late": overview_late,
+            "forward_references": forward_refs[:30],
+            "forward_reference_count": len(forward_refs),
+        },
+    }
+
+
+def reorder_draft(draft_path: Path, order_spec, dry_run: bool = False) -> dict:
+    """Rearrange sections / paragraphs by id without changing any line.
+
+    order_spec: list of ids for the top level, where any item may be {"id": "S2", "children": [...]} to also set
+    that node's child order. A listed child may come from another section (it is moved). Children not listed
+    keep their original order after the listed ones. Every top-level section must be listed exactly once."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    root = build_draft_tree(md_text)
+    by_id = {n["id"]: n for n in _walk(root)}
+    errors, warnings = [], []
+    seen = set()
+
+    def _collect(spec):
+        for item in spec:
+            nid = item if isinstance(item, str) else item.get("id")
+            if nid not in by_id:
+                errors.append(f"unknown id: {nid}")
+                continue
+            if nid in seen:
+                errors.append(f"id listed twice: {nid}")
+            seen.add(nid)
+            if isinstance(item, dict):
+                _collect(item.get("children", []))
+    _collect(order_spec)
+    top_ids = [c["id"] for c in root["children"]]
+    missing_top = [t for t in top_ids if t not in seen and t != "S0"]
+    if missing_top:
+        errors.append(f"top-level sections missing from the order: {missing_top}")
+    if errors:
+        return {"applied": False, "errors": errors}
+
+    moved = seen
+
+    def _rebuild(node, spec):
+        listed = []
+        for item in spec:
+            nid = item if isinstance(item, str) else item["id"]
+            child = by_id[nid]
+            if isinstance(item, dict) and "children" in item:
+                _rebuild(child, item["children"])
+            else:
+                _rebuild(child, [])
+            listed.append(child)
+        listed_ids = {c["id"] for c in listed}
+        rest = [c for c in node.get("children", []) if c["id"] not in listed_ids and c["id"] not in moved]
+        for c in rest:
+            _rebuild(c, [])
+        if spec and rest and node is not root:
+            warnings.append(f"{node['id']}: unlisted children kept after the listed ones: {[c['id'] for c in rest]}")
+        node["children"] = listed + rest
+
+    preamble = [c for c in root["children"] if c["id"] == "S0"]
+    _rebuild(root, [i for i in order_spec if (i if isinstance(i, str) else i["id"]) != "S0"])
+    if preamble and preamble[0] not in root["children"]:
+        root["children"].insert(0, preamble[0])
+    new_lines = _node_lines(root)
+
+    before = sorted(l for l in md_text.splitlines() if l.strip())
+    after = sorted(l for l in new_lines if l.strip())
+    if before != after:
+        return {"applied": False, "errors": ["internal check failed: reordering would change content; nothing written"]}
+
+    new_text = "\n".join(new_lines).rstrip("\n") + "\n"
+    # Heading levels decide nesting, so a "## sub-topic" moved to the top level joins the "#" section above it
+    new_tree = build_draft_tree(new_text)
+    new_outline = [{"id": n["id"], "title": n["title"]} for n in _walk(new_tree) if n["kind"] == "heading"]
+    backup = None
+    if not dry_run:
+        backup = draft_path.with_name(draft_path.stem + ".pre-reorder" + draft_path.suffix)
+        shutil.copy2(draft_path, backup)
+        draft_path.write_text(new_text, encoding="utf-8")
+    return {"applied": not dry_run, "backup_draft": str(backup) if backup else None, "warnings": warnings,
+            "lines_unchanged": True, "new_outline": new_outline}
+
+
+def _token_set(text: str) -> set:
+    t = text.lower()
+    words = {w for w in re.findall(r"[a-z0-9][a-z0-9'\-]*", t) if w not in _STOPWORDS and len(w) > 1}
+    cjk = re.findall(r"[一-鿿]", t)
+    words.update(a + b for a, b in zip(cjk, cjk[1:]))
+    return words
+
+
+def find_redundancy(draft_path: Path, lang: str = "auto", min_similarity: float = 0.55) -> dict:
+    """Candidate repeats for the user to decide on: near-duplicate paragraphs, terms defined in more than one
+    place, repeated headings, repeated formulas and images used twice. Nothing is changed."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    root = build_draft_tree(md_text)
+    owner = {}
+    for n in [root] + list(_walk(root)):
+        for c in n.get("children", []):
+            owner[id(c)] = n
+    units = [u for u in _walk(root) if u["kind"] in ("para", "table")]
+    info = []
+    for u in units:
+        txt = _unit_plain(u)
+        info.append({"unit": u, "plain": txt, "tokens": _token_set(txt)})
+
+    def _where(u):
+        sec = owner.get(id(u), {})
+        return {"id": u["id"], "line": u["line_no"], "section": sec.get("title", ""),
+                "preview": _unit_plain(u)[:90]}
+
+    def _lines(u):
+        return estimate_markdown_lines("\n".join(u["lines"]), assets_base, lang)["total_lines"]
+
+    near_dups = []
+    for a_i in range(len(info)):
+        a = info[a_i]
+        if len(a["tokens"]) < 5:
+            continue
+        for b_i in range(a_i + 1, len(info)):
+            b = info[b_i]
+            if len(b["tokens"]) < 5:
+                continue
+            inter = len(a["tokens"] & b["tokens"])
+            if not inter:
+                continue
+            jac = inter / len(a["tokens"] | b["tokens"])
+            small, big = (a, b) if len(a["tokens"]) <= len(b["tokens"]) else (b, a)
+            contain = inter / len(small["tokens"])
+            if jac >= min_similarity or (contain >= 0.8 and len(small["tokens"]) >= 6):
+                if re.sub(r"\W+", "", a["plain"].lower()) == re.sub(r"\W+", "", b["plain"].lower()):
+                    kind, hint = "identical", "keep one copy"
+                elif contain >= 0.8:
+                    kind, hint = "contained", f"{small['unit']['id']} is mostly inside {big['unit']['id']}: keep the fuller one or merge the extra detail"
+                else:
+                    kind, hint = "overlapping", "merge into one paragraph, keep the clearer wording"
+                near_dups.append({"type": kind, "similarity": round(jac, 2), "containment": round(contain, 2),
+                                  "a": _where(a["unit"]), "b": _where(b["unit"]),
+                                  "lines_saved_if_shorter_removed": _lines(small["unit"]), "suggestion": hint})
+    near_dups.sort(key=lambda d: (-d["containment"], -d["similarity"]))
+
+    definitions = {}
+    for u in [x for x in _walk(root) if x["kind"] in ("para", "table", "heading")]:
+        for term in _defined_terms(u):
+            definitions.setdefault(term.lower(), []).append((term, u))
+    repeated_defs = [{"term": v[0][0], "places": [_where(u) if u["kind"] != "heading" else
+                                                   {"id": u["id"], "line": u["line_no"], "heading": u.get("title", "")}
+                                                   for _, u in v]}
+                     for v in definitions.values() if len({id(u) for _, u in v}) > 1]
+
+    formulas = {}
+    for u in units:
+        for ln in u["lines"]:
+            for f in find_math_spans(ln):
+                formulas.setdefault(re.sub(r"\s+", "", f), []).append(u)
+    repeated_formulas = [{"latex": k, "places": [_where(u) for u in v]} for k, v in formulas.items()
+                         if len({id(u) for u in v}) > 1]
+
+    images, hashes = {}, {}
+    for u in _walk(root):
+        for tag in re.findall(r"!\[[^\]]*\]\(([^)#]+)", "\n".join(u.get("lines", []))):
+            images.setdefault(tag, []).append(u)
+    for path_str, us in images.items():
+        p = (assets_base / path_str)
+        if p.exists():
+            hashes.setdefault(get_image_sha256(p), []).append(path_str)
+    repeated_images = [{"image": k, "places": [{"id": u["id"], "line": u["line_no"]} for u in v]}
+                       for k, v in images.items() if len(v) > 1]
+    repeated_images += [{"identical_files": v} for v in hashes.values() if len(v) > 1]
+
+    return {
+        "draft_path": str(draft_path),
+        "near_duplicate_paragraphs": near_dups[:40],
+        "terms_defined_more_than_once": repeated_defs[:40],
+        "repeated_formulas": repeated_formulas[:20],
+        "repeated_images": repeated_images,
+        "total_findings": len(near_dups) + len(repeated_defs) + len(repeated_formulas) + len(repeated_images),
+    }
+
+
+def math_scan(draft_path: Path, apply: bool = False) -> dict:
+    """Find LaTeX that is not in $...$ (pasted from an AI chat as plain text, or written with $$ / \\( \\) / \\[ \\]),
+    and optionally wrap it. Also lists LaTeX commands the converter does not know."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    out_lines, findings, unknown = [], [], []
+    for n, line in enumerate(md_text.splitlines(), 1):
+        if line.strip().startswith("<!--"):
+            out_lines.append(line)
+            continue
+        imgs, txt = split_md_images_and_text(line)
+        new_txt, delim_count = normalize_math_delimiters(txt)
+        new_txt, wrapped = wrap_bare_latex(new_txt)
+        if delim_count or wrapped:
+            findings.append({"line": n, "delimiters_normalized": delim_count, "wrapped": wrapped,
+                             "before": txt[:120], "after": new_txt[:120]})
+        for f in find_math_spans(new_txt):
+            for cmd in measure_latex(f)["unknown_commands"]:
+                unknown.append({"line": n, "command": "\\" + cmd, "formula": f})
+        out_lines.append((" ".join(imgs) + (" " + new_txt if new_txt else "")).strip() if imgs else
+                         (line if new_txt == txt else new_txt))
+    backup = None
+    if apply and findings:
+        backup = draft_path.with_name(draft_path.stem + ".pre-math-scan" + draft_path.suffix)
+        shutil.copy2(draft_path, backup)
+        draft_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+    return {"draft_path": str(draft_path), "applied": bool(apply and findings), "backup_draft": str(backup) if backup else None,
+            "findings": findings, "unknown_latex_commands": unknown}
+
+
+def _apply_swap(lines: list, swap: dict):
+    """Replace one image tag with typed text (formula / table). Returns (new_lines, error)."""
+    target = swap["image"]
+    text = swap["text"].strip("\n")
+    for i, line in enumerate(lines):
+        tags = [t for t in re.findall(r"!\[[^\]]*\]\([^)]+\)", line) if target in t]
+        if not tags:
+            continue
+        rest = line.replace(tags[0], "", 1).strip()
+        marker = f"<!-- transcribed-from: {target.split('#')[0]} -->"
+        multi = "\n" in text or text.lstrip().startswith("|")
+        placement = swap.get("placement", "auto")
+        if not rest:
+            new = [marker] + text.splitlines()
+        elif multi or placement == "after":
+            new = [rest, marker] + text.splitlines()
+        else:
+            # The typed formula takes the picture's place at the start of its paragraph
+            new = [marker, f"{text} {rest}"]
+        return lines[:i] + new + lines[i + 1:], None
+    return lines, f"image not found in draft: {target}"
+
+
+def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: int = 1, apply: bool = False) -> dict:
+    """Compare a picture (formula / table screenshot) with its typed version, in sheet lines.
+    swaps: [{"image": "assets/f1.png", "text": "$...$" or table Markdown, "placement": "auto"|"after"}].
+    With apply=True only swaps that save space (or carry "force": true) are written; the image file stays in assets/."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    base_lines = md_text.splitlines()
+    base_total = estimate_markdown_lines(md_text, assets_base, lang, pages)["total_lines"]
+    results, accepted = [], []
+    for sw in swaps:
+        new_lines, err = _apply_swap(base_lines, sw)
+        if err:
+            results.append({"image": sw.get("image"), "error": err})
+            continue
+        total = estimate_markdown_lines("\n".join(new_lines), assets_base, lang, pages)["total_lines"]
+        saved = round(base_total - total, 2)
+        unknown = [c for f in find_math_spans(sw["text"]) for c in measure_latex(f)["unknown_commands"]]
+        decision = "use_text" if (saved > 0 or sw.get("force")) else "keep_picture"
+        results.append({"image": sw["image"], "lines_with_picture": base_total, "lines_with_text": total,
+                        "lines_saved": saved, "decision": decision, "unknown_latex_commands": unknown})
+        if decision == "use_text" and not unknown:
+            accepted.append(sw)
+    combined_lines = base_lines
+    for sw in accepted:
+        combined_lines, _ = _apply_swap(combined_lines, sw)
+    combined_total = estimate_markdown_lines("\n".join(combined_lines), assets_base, lang, pages)["total_lines"]
+    backup = None
+    if apply and accepted:
+        backup = draft_path.with_name(draft_path.stem + ".pre-transcribe" + draft_path.suffix)
+        shutil.copy2(draft_path, backup)
+        draft_path.write_text("\n".join(combined_lines) + "\n", encoding="utf-8")
+    return {"draft_path": str(draft_path), "applied": bool(apply and accepted), "backup_draft": str(backup) if backup else None,
+            "lines_before": base_total, "lines_after_accepted_swaps": combined_total,
+            "total_lines_saved": round(base_total - combined_total, 2), "swaps": results}
+
+
+_TAG_RE = re.compile(r"(!\[[^\]]*\]\()([^)#]+)(?:#([^)]+))?\)")
+
+
+def _rescale_image_tag(tag: str, fw: float, fh: float, new_rel: str = None) -> str:
+    """Rewrite an image tag after its picture lost blank margins, so the remaining content keeps its printed
+    size (fw / fh = new / old pixel width / height). Only the margin's space is saved."""
+    m = _TAG_RE.match(tag)
+    head, rel, spec = m.group(1), new_rel or m.group(2), m.group(3) or "full"
+    if spec.startswith(("anchor:", "inline:")):
+        kind, body = spec.split(":", 1)
+        kv = [p.split("=", 1) for p in body.split(",") if "=" in p]
+        vals = dict(kv)
+        old_cx = int(vals.get("cx", 800000))
+        new_cx = max(1, int(old_cx * fw))
+        out = []
+        for k, v in kv:
+            if k == "cx":
+                v = str(new_cx)
+            elif k == "cy":
+                v = str(max(1, int(int(v) * fh)))
+            elif k == "offH" and kind == "anchor" and int(v) > 0 and abs(int(v) + old_cx - COL_W_EMU) < 60000:
+                v = str(int(v) + old_cx - new_cx)  # right-aligned picture stays right-aligned
+            out.append(f"{k}={v}")
+        new_spec = f"{kind}:" + ",".join(out)
+    elif spec == "inline":
+        new_spec = spec  # natural 96-dpi width already follows the pixel width
+    elif re.fullmatch(r"inline-\d+", spec):
+        new_spec = f"inline-{max(5, round(int(spec[7:]) * fw))}"
+    elif spec.startswith(("right", "left")):
+        side = "right" if spec.startswith("right") else "left"
+        pct_m = re.search(r"(\d+)", spec)
+        new_spec = f"{side}-{max(12, round((int(pct_m.group(1)) if pct_m else 38) * fw))}"
+    else:
+        pct_m = re.search(r"(\d+)", spec)
+        pct = round((int(pct_m.group(1)) if pct_m else 100) * fw)
+        new_spec = spec if pct >= 99 else f"w{max(10, pct)}"
+    return f"{head}{rel}#{new_spec})"
+
+
+def trim_images(draft_path: Path, only: list = None, tolerance: int = 10, pad_px: int = None,
+                min_saving: float = 0.05, apply: bool = False, lang: str = "auto", pages: int = 1) -> dict:
+    """Crop blank margins off the draft's screenshots. Reports per image and the sheet lines saved; with
+    apply=True writes the cropped files (originals kept in assets/_untrimmed/) and rescales the image tags."""
+    import image_trim
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    rels = []
+    for tag in re.findall(r"!\[[^\]]*\]\([^)]+\)", md_text):
+        rel = _TAG_RE.match(tag).group(2)
+        if rel not in rels and (not only or any(o in rel for o in only)):
+            rels.append(rel)
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_trim_est_"))
+    plans, swaps = [], {}
+    try:
+        for rel in rels:
+            src = (assets_base / rel)
+            if not src.exists():
+                plans.append({"image": rel, "trim": False, "reason": "file not found"})
+                continue
+            plan = image_trim.plan_trim(src, tolerance, pad_px, min_saving)
+            plan["image"] = rel
+            if plan.get("trim"):
+                new_rel = rel if not plan["converted_from_jpeg"] else str(Path(rel).with_suffix(".png"))
+                tmp_out = tmp_dir / f"{len(swaps)}_{Path(new_rel).name}"
+                image_trim.write_png(tmp_out, plan["_img"], tuple(plan["box"]))
+                ow, oh = plan["original_px"]
+                nw, nh = plan["trimmed_px"]
+                swaps[rel] = {"new_rel": new_rel, "tmp": tmp_out, "fw": nw / float(ow), "fh": nh / float(oh), "plan": plan}
+            if plan.get("_tmp"):
+                shutil.rmtree(plan["_tmp"], ignore_errors=True)
+            plans.append({k: v for k, v in plan.items() if not k.startswith("_") and k != "box"})
+
+        def _rewrite(text, use_tmp):
+            def _one(m):
+                tag = m.group(0)
+                rel = _TAG_RE.match(tag).group(2)
+                if rel not in swaps:
+                    return tag if not use_tmp else tag.replace(f"]({rel}", f"]({(assets_base / rel).resolve()}", 1)
+                sw = swaps[rel]
+                return _rescale_image_tag(tag, sw["fw"], sw["fh"], str(sw["tmp"]) if use_tmp else sw["new_rel"])
+            return re.sub(r"!\[[^\]]*\]\([^)]+\)", _one, text)
+
+        before = estimate_markdown_lines(md_text, assets_base, lang, pages)["total_lines"]
+        after = estimate_markdown_lines(_rewrite(md_text, True), assets_base, lang, pages)["total_lines"] if swaps else before
+
+        backup_draft = None
+        if apply and swaps:
+            untrimmed = assets_base / "assets" / "_untrimmed"
+            untrimmed.mkdir(parents=True, exist_ok=True)
+            for rel, sw in swaps.items():
+                src = assets_base / rel
+                keep = untrimmed / src.name
+                if not keep.exists():
+                    shutil.copy2(src, keep)
+                shutil.copy2(sw["tmp"], assets_base / sw["new_rel"])
+            backup_draft = draft_path.with_name(draft_path.stem + ".pre-trim" + draft_path.suffix)
+            shutil.copy2(draft_path, backup_draft)
+            draft_path.write_text(_rewrite(md_text, False), encoding="utf-8")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return {"draft_path": str(draft_path), "applied": bool(apply and swaps),
+            "backup_draft": str(backup_draft) if backup_draft else None,
+            "originals_kept_in": "assets/_untrimmed/" if apply and swaps else None,
+            "images_checked": len(rels), "images_to_trim": len(swaps),
+            "lines_before": before, "lines_after": after, "lines_saved": round(before - after, 1),
+            "images": plans}
 
 
 # ============================================================================
@@ -2566,6 +3369,43 @@ def main():
     p_ren.add_argument("docx", type=Path, help="Path to .docx")
     p_ren.add_argument("--pages", type=int, default=1)
 
+    # 9. structure review
+    p_out = sub.add_parser("outline", help="Section map, order diagnostics and AI notes of draft.md")
+    p_out.add_argument("draft", type=Path)
+    p_out.add_argument("--paragraphs", action="store_true", help="Also list paragraph/table ids (for reorder)")
+    p_out.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+
+    p_reo = sub.add_parser("reorder", help="Rearrange sections/paragraphs of draft.md by id (content unchanged)")
+    p_reo.add_argument("draft", type=Path)
+    p_reo.add_argument("--order-json", type=Path, required=True, help='JSON list, e.g. ["S2", {"id": "S1", "children": ["S1.2", "S1.1"]}]')
+    p_reo.add_argument("--dry-run", action="store_true")
+
+    p_red = sub.add_parser("redundancy", help="Find repeated content in draft.md for the user to decide on")
+    p_red.add_argument("draft", type=Path)
+    p_red.add_argument("--min-similarity", type=float, default=0.55)
+    p_red.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+
+    p_ms = sub.add_parser("math-scan", help="Find LaTeX outside $...$ (e.g. pasted from an AI chat) and unknown commands")
+    p_ms.add_argument("draft", type=Path)
+    p_ms.add_argument("--apply", action="store_true", help="Wrap the found LaTeX in $...$ (backup kept)")
+
+    p_tc = sub.add_parser("transcribe-check", help="Compare formula/table pictures with their typed version in sheet lines")
+    p_tc.add_argument("draft", type=Path)
+    p_tc.add_argument("--swaps-json", type=Path, required=True, help='[{"image": "assets/f.png", "text": "$...$"}]')
+    p_tc.add_argument("--apply", action="store_true", help="Write the swaps that save space (backup kept)")
+    p_tc.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_tc.add_argument("--pages", type=int, default=1)
+
+    p_tr = sub.add_parser("trim-images", help="Crop blank margins off screenshots in draft.md (report first, --apply to write)")
+    p_tr.add_argument("draft", type=Path)
+    p_tr.add_argument("--only", nargs="*", default=None, help="Only images whose path contains one of these strings")
+    p_tr.add_argument("--tolerance", type=int, default=10, help="Max per-channel difference from the background colour")
+    p_tr.add_argument("--pad", type=int, default=None, help="Pixels of margin to keep (default 2%% of the shorter side)")
+    p_tr.add_argument("--min-saving", type=float, default=0.05, help="Skip images with less blank area than this fraction")
+    p_tr.add_argument("--apply", action="store_true", help="Write cropped images and rescale tags (originals kept)")
+    p_tr.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_tr.add_argument("--pages", type=int, default=1)
+
     args = parser.parse_args()
 
     if args.cmd == "extract-docx":
@@ -2617,6 +3457,23 @@ def main():
         print(json.dumps(res, indent=2))
         if not res["all_passed"]:
             sys.exit(1)
+    elif args.cmd == "outline":
+        print(json.dumps(outline_draft(args.draft, args.lang, args.paragraphs), indent=2, ensure_ascii=False))
+    elif args.cmd == "reorder":
+        res = reorder_draft(args.draft, json.loads(args.order_json.read_text(encoding="utf-8")), args.dry_run)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if res.get("errors"):
+            sys.exit(1)
+    elif args.cmd == "redundancy":
+        print(json.dumps(find_redundancy(args.draft, args.lang, args.min_similarity), indent=2, ensure_ascii=False))
+    elif args.cmd == "math-scan":
+        print(json.dumps(math_scan(args.draft, args.apply), indent=2, ensure_ascii=False))
+    elif args.cmd == "transcribe-check":
+        swaps = json.loads(args.swaps_json.read_text(encoding="utf-8"))
+        print(json.dumps(transcribe_check(args.draft, swaps, args.lang, args.pages, args.apply), indent=2, ensure_ascii=False))
+    elif args.cmd == "trim-images":
+        print(json.dumps(trim_images(args.draft, args.only, args.tolerance, args.pad, args.min_saving, args.apply,
+                                     args.lang, args.pages), indent=2, ensure_ascii=False))
     elif args.cmd == "render":
         res = render_page_fit(args.docx, args.pages)
         print(json.dumps(res, indent=2))
