@@ -28,5 +28,28 @@ CHEATSHEET_TEST_RENDER=1 python3 tests/run_all_tests.py   # + line model vs Word
 ```
 Situations 1–5 use private course material that is not in the repository and are reported as SKIPPED when it is absent; Situation 6 is self-contained.
 
-## Installation Across Agents
-- **Antigravity / Codex / Claude Code**: Copy or symlink `plugins/exam-cheatsheet/skills/*` into your local skills directory (`~/.gemini/config/skills/`, `~/.codex/skills/`, or `.claude/skills/`).
+## Install
+
+**Claude Code, Codex, Antigravity, and other agents** (one command, installs all four skills):
+
+```bash
+npx skills add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up -a claude-code codex antigravity -g -y
+```
+
+Update with `npx skills update -g -y`.
+
+**Host plugin**, if you prefer the host's own update command (skills are then namespaced, e.g. `/exam-cheatsheet:exam-cheatsheet`):
+
+```bash
+# Claude Code (update: claude plugin update exam-cheatsheet)
+/plugin marketplace add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up
+/plugin install exam-cheatsheet@exam-cheatsheet
+
+# Codex
+codex plugin marketplace add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up
+codex plugin add exam-cheatsheet@exam-cheatsheet
+```
+
+**Manual**: copy or symlink `plugins/exam-cheatsheet/skills/*` into your skills directory (`~/.claude/skills/`, `~/.codex/skills/`, or `~/.gemini/config/skills/`). Keep the four folders side by side: the sub-skills call the engine in the sibling `exam-cheatsheet/scripts/build.py`.
+
+**Requirements**: Python 3 (standard library only; `numpy` is optional). Microsoft Word on macOS is only needed for the opt-in `verify --render` page check.
