@@ -81,10 +81,16 @@ PRESETS = {
         "line_dxa": 120,             # 6 pt exact line spacing
         "ascii_font": "Times New Roman",
         "east_asia_font": "Songti SC",
-        "chars_per_full_line": 42.0, # Weighted CJK char units (1 CJK = 1.0, 1 ASCII = 0.52)
+        "chars_per_full_line": 42.0, # Weighted CJK char units (1 CJK = 1.0, 1 Latin = ZH_LATIN_WEIGHT)
         "lines_per_col": USABLE_H_DXA / 120.0,  # 91.65 lines/col -> 366.6 lines/page
     },
 }
+
+# Width of one Latin character in CJK units, taken from the English calibration at the same font size
+# (78 chars/line at 6pt vs 42 CJK units/line at 5pt -> 0.449). The old fixed 0.52 overcounted Latin-heavy
+# mixed sheets: a 91%-Latin CN/EN sheet measured 1.532 pages in Word was estimated at 1.70.
+ZH_LATIN_WEIGHT = (PRESETS["zh"]["chars_per_full_line"] * int(PRESETS["zh"]["sz_half_pt"])) / \
+    (PRESETS["en"]["chars_per_full_line"] * int(PRESETS["en"]["sz_half_pt"]))
 
 # Colors
 COLOR_BLACK = "000000"
@@ -252,7 +258,7 @@ def effective_char_len(text: str, lang: str) -> float:
     if lang == "zh":
         cjk = len(re.findall(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]", text))
         non_cjk = len(text) - cjk
-        return cjk * 1.0 + non_cjk * 0.52
+        return cjk * 1.0 + non_cjk * ZH_LATIN_WEIGHT
     return float(len(text))
 
 
