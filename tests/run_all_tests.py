@@ -772,6 +772,15 @@ def test_situation_6_generic_non_sample_inputs(work_root: Path) -> dict:
     checks["safe_asset_name_resolves"] = parsed is not None and parsed["path"].exists()
     checks["unmatched_reported"] = len(ing["unmatched_mappings"]) == 1
 
+    # Low-blue warning scales with draft length: a short, highlighted excerpt passes, an unhighlighted one is flagged
+    def _low_blue(md: str) -> bool:
+        warns = engine.estimate_markdown_lines(md, sit6)["style_diagnostics"]["style_warnings"]
+        return any("Low Blue Underlined" in w for w in warns)
+    checks["low_blue_not_flagged_short_highlighted"] = not _low_blue(
+        "## Joins\n***Inner Join***: ++combines rows++ ++on matching values++; ++INNER JOIN = JOIN++.\n")
+    checks["low_blue_flagged_unhighlighted"] = _low_blue(
+        "Inner join combines rows.\nEach ON clause specifies the join condition.\nINNER JOIN and JOIN are identical.\n")
+
     failed = [k for k, v in checks.items() if not v]
     print(f"  [Generic Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
     if not jpg_ok:

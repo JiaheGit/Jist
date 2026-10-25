@@ -19,7 +19,8 @@ Never apply aggressive content deletions or Level-2 abbreviations silently unles
 4. **No Left+Right Floating Image Pinch**: Keep consecutive side-wrapped images on the **same side** (`#right-35`) and attach `#full` diagrams directly to their heading paragraph.
 
 ## The Length Adjustment Levers
-1. **Pass-1 Lossless Tightening, Style Normalization & Tier-1 Symbols**: Automatically removes filler phrases, strips bullet walls (`>8%` bullets), binds Orange with Italics, and applies standard symbols (`&`, `vs.`, `e.g.`).
+0. **Note-Style Rewrite & Highlight Re-Judging (agent, before the engine)**: The engine does not rewrite full sentences or decide highlights. Follow Phase 1.6 in `exam-cheatsheet/SKILL.md` (rewrite rules, highlight rules, worked examples) for every section first.
+1. **Pass-1 Lossless Tightening, Style Normalization & Tier-1 Symbols**: Automatically removes a fixed list of filler phrases, strips bullet walls (`>8%` bullets), binds Orange with Italics, and applies standard symbols (`&`, `vs.`, `e.g.`).
 2. **Level-2 Custom Abbreviations (User-Approved & Definition-Safe)**: Present the candidate table from `estimate` and apply approved terms (`apply_abbreviations_to_md` automatically shields both `Full Term (ABBR)` and `ABBR (Full Term)` parenthetical definitions):
    ```bash
    python3 "<skills_root>/exam-cheatsheet/scripts/build.py" condense "<work_dir>/draft.md" --abbr-json "<work_dir>/abbr.json" --pages <target_pages>

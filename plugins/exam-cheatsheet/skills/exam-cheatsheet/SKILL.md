@@ -59,6 +59,19 @@ Grammar, page geometry and image rules in full: [CHEATSHEET.md](CHEATSHEET.md), 
 
 ---
 
+## Run Order at a Glance
+
+Do these steps in order. **STOP** means: send the user your findings and wait for their answer before the next step.
+
+1. **Ingest** the input into `draft.md` (Phase 1).
+2. **Structure review**: AI notes, order, repeats, formula pictures, screenshot margins (Phase 1.5). **STOP.**
+3. **Restyle & compress the wording** section by section (Phase 1.6). The engine does NOT do this for you. **STOP** after each batch of sections.
+4. **Estimate** length and ask for the page count, abbreviations and cuts (Phase 2). **STOP.**
+5. **Condense** with only what the user approved (Phase 3).
+6. **Build & verify** the `.docx` (Phase 4), then report.
+
+---
+
 ## Step-by-Step Workflow
 
 The engine is `scripts/build.py` inside this skill's folder (`<skill_dir>`). Always call it by absolute path.
@@ -137,6 +150,51 @@ Run these checks and discuss the findings with the user in one message, grouped 
    ```
    The report lists each image's `original_px` → `trimmed_px`, `area_saved_pct` and the sheet `lines_saved`. The background is taken from the image corners (white, a solid UI colour, or transparency); `--tolerance` (default 10) absorbs JPEG noise, `--pad` keeps a few pixels of margin, `--only name` limits it to some images. Look at a trimmed image if the corners might not be background (e.g. a photo or a chart whose frame touches the edge). Originals go to `assets/_untrimmed/`; JPEGs are converted to PNG with macOS `sips` (elsewhere they are skipped). Trimming is routine and lossless, so it can be applied with a one-line mention unless the user asked to approve every change.
    - If the user pasted LaTeX (from an AI chat) as plain text, run `math-scan "<work_dir>/draft.md"` and, after checking the `findings`, `math-scan … --apply` to wrap it in `$…$`. Fix any `unknown_latex_commands`.
+
+---
+
+### Phase 1.6: Restyle & Compress the Wording (your job, section by section)
+The engine only deletes a fixed list of filler phrases ("it is important to note that") and only *warns* about highlighting. Rough notes are usually full sentences, highlighted in some places and not in others. Rewriting and highlighting are your job. Work through every section; do not skip sections because they "look fine".
+
+**A. Decide every highlight again.** The draft's existing colours, bold and underlines are hints, not decisions. For each paragraph:
+1. **Orange `***Term***`**: the one named concept the paragraph defines, or an aspect cue (`***Exam trap***:`). At most 1–2 per paragraph.
+2. **Blue `++…++`**: 1–4 short phrases a student must recall in the exam: the defining property, the key contrast, an equivalence or rule, a trap. A phrase is 1–5 words, never a whole sentence.
+3. **Plain black**: everything else.
+4. Keep a user highlight that fits these rules, change one that does not (e.g. a whole underlined sentence → underline its key 2–4 words), add missing ones.
+5. A standalone title line (ALL CAPS, or a bold line on its own) becomes `## Title` in normal case.
+
+**B. Compress to note style.** Apply these rewrites in order; each must keep the fact:
+1. Cut words that restate the subject, and trailing "which…", "making…", "that is…" clauses that only add tone. Keep conditions, numbers, exceptions and examples.
+2. Use symbols for relations: "X and Y are identical / the same" → `X = Y`; "two or more" → `≥2`; "leads to / results in" → `→`; "compared with / versus" → `vs.`; "for example" → `e.g.`.
+3. Put the term first: "A … is called X" → `***X***: …`.
+4. Merge short sentences about the same concept into one paragraph joined with `;`.
+5. Shorten only common words yourself ("operation" → "op", "maximum" → "max"). A subject-specific abbreviation is a Level-2 abbreviation: propose it in Phase 2, do not apply it.
+6. Never drop a concept here. Removing content is pruning (Phase 3) and needs the user's approval.
+
+**C. Show and get approval.** For each section (or batch of 3–5 short sections) show *before → after*, and run `estimate` on the draft before and after to report the lines saved. Apply only what the user approves. If the user says "do all sections without asking", apply them, then list what you changed.
+
+**Worked examples**
+
+Before (4 lines, no highlights):
+```
+JOINS (column operation) AND SET OPERATIONS (row operation)
+Inner join combines rows from two or more tables based on matching values
+Each ON clause specifies the join condition for the table being joined, making the query structure clearer. INNER JOIN and JOIN are identical
+```
+After (3 lines):
+```
+## Joins (column op) vs. Set Ops (row op)
+***Inner Join***: ++combines rows++ of ≥2 tables ++on matching values++; ++INNER JOIN = JOIN++. Each ++ON++ = join condition of the table being joined (clearer query).
+```
+
+Before (a whole sentence underlined, the term not marked):
+```
+++Osmosis is the movement of water across a semi-permeable membrane from an area of low solute concentration to an area of high solute concentration.++
+```
+After:
+```
+***Osmosis***: water moves across a ++semi-permeable membrane++, ++low → high solute++ concentration.
+```
 
 ---
 

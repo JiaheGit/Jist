@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "exam-cheatsheet",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Convert rough Word notes, Markdown drafts, and lecture screenshots into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets.",
       "category": "productivity",
       "source": "./plugins/exam-cheatsheet",

@@ -1735,12 +1735,16 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     style_warnings = []
     if bullet_ratio_pct > 8.0:
         style_warnings.append(
-            f"Bullet wall detected ({bullet_line_count}/{body_para_count} = {bullet_ratio_pct}% > 8.0% max; MGT4270 sample is 1.9%). "
+            f"Bullet wall detected ({bullet_line_count}/{body_para_count} = {bullet_ratio_pct}% > 8.0% max; the calibration sheet has 1.9%). "
             "Convert '- ' lists into flush-left paragraphs, inline '1. ... 2. ...' / ';' run-on packing, or TableGrid tables."
         )
-    if blue_u_spans_count < 5:
+    # Scaled to draft length: the calibration sheet has ~0.5 blue spans per body paragraph (79 / 160),
+    # so a short but well-highlighted excerpt is not flagged
+    min_blue_spans = max(1, round(0.25 * body_para_count))
+    if blue_u_spans_count < min_blue_spans:
         style_warnings.append(
-            f"Low Blue Underlined (++...++) usage ({blue_u_spans_count} spans; MGT4270 sample has 79). "
+            f"Low Blue Underlined (++...++) usage ({blue_u_spans_count} spans for {body_para_count} body paragraphs; "
+            f"expected at least {min_blue_spans}, the calibration sheet has ~1 per 2 paragraphs). "
             "Use ++...++ for core exam takeaways and sub-item terms under an Orange cue."
         )
     if orange_spans_count > max(15, int(blue_u_spans_count * 1.5)):
