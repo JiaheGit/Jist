@@ -20,22 +20,22 @@ Follow these four rules whenever you write or edit `draft.md`:
 1. **No bullet walls (≤ 8% of body paragraphs are `- ` bullets)**
    - Word bullets indent every item and force each onto its own line, which wastes vertical space. Use instead:
      - **Inline run-on packing**: 2–4 related items in one flush-left paragraph with `1. … 2. … 3.` or `;`
-       - `***Why normalize***? 1. ++remove redundancy++ 2. ++avoid update anomalies++ 3. ++smaller tables++.`
+       - `__Why normalize?__ 1. remove redundancy 2. ++avoid update anomalies++ 3. smaller tables.`
        - `***Type I vs II error***: ++Type I++ = reject a true H~0~ (α); ++Type II++ = keep a false H~0~ (β).`
      - **Flush-left lines** with no `- ` prefix when items need their own line.
      - **Compact tables** (2–3 columns, `3840 dxa` total) whenever 3+ items share attributes: normal forms 1NF–BCNF, mitosis vs meiosis, market structures, transport modes.
 
-2. **Orange (`***Term***`, `#E97132` bold + italic) is selective**
+2. **Orange (`***Term***`, `#E97132` bold + italic) is rare: named concepts only**
    - Write orange as `***Term***`; it always renders bold + italic.
-   - Use it ONLY for:
-     1. **Named mini-concepts / small definitions** inside a topic: `***ACID***`, `***Central Limit Theorem***`, `***Krebs Cycle***`, `***Price Elasticity***`, `***Cross-Docking***`.
-     2. **Aspect cues** that open one dimension of the current concept: `***Definition***:`, `***Assumptions***:`, `***Trade-off***:`, `***Why***?`, `***Exam trap***:`.
+   - Use it ONLY for a **named concept worth spotting at a glance**: `***ACID***`, `***Central Limit Theorem***`, `***Krebs Cycle***`, `***Spurious Regression***`. Budget: about **one per subsection**, never more than one per paragraph, and at most 1 in 2 paragraphs overall.
+   - **Generic labels stay black bold** (`__Why:__`, `__Model:__`, `__Purpose:__`, `__Decision:__`, `__Definition:__`, `__Example:__`). They open an aspect of a concept but are not a concept, and colouring every one makes the whole page orange.
    - Never make every list item, sub-category, code keyword (`SELECT`, `JOIN`) or number in a ratio (`1:N`) orange.
 
-3. **Blue underline (`++…++`, `#215E99`) is generous**
-   - Use it for exam-takeaway phrases inside definitions and for the sub-item names under an orange cue: `***Joins***: ++INNER++ keeps matches; ++LEFT++ keeps all left rows; ++FULL++ keeps both.`
+3. **Blue underline (`++…++`, `#215E99`) is selective**
+   - Use it only for the phrase a student must recall in the exam: the defining property, the key contrast, a rule or a trap. Most paragraphs get **0–1**, rarely 2; overall about **10% of the text** (the calibration sheet has ~0.4 per paragraph). A phrase is 1–5 words, never a whole sentence.
+   - Underline a formula or expression as one piece: `++E(b|X)=β++`, not `++E(b++|++X)=β++`.
    - Use `++**Model Name**++` for a spotlight model or formula: `++**Black–Scholes**++`, `++**Hardy–Weinberg**++`.
-   - On a dense page, blue-underline spans typically outnumber orange spans.
+   - If everything is highlighted, nothing stands out. When unsure, leave it black.
 
 4. **Image placement without gaps or pinches**
    - Never alternate `#left-XX` and `#right-YY` on consecutive short (1–3 line) paragraphs. The two anchors squeeze the text corridor to under 1 cm, and Word then leaves a multi-line blank gap. Keep consecutive side images on the **same side**, or put two related small images on the same paragraph.
@@ -47,7 +47,37 @@ Follow these four rules whenever you write or edit `draft.md`:
 
 Grammar, page geometry and image rules in full: [CHEATSHEET.md](CHEATSHEET.md), [references/docx-layout-spec.md](references/docx-layout-spec.md), [references/image-placement.md](references/image-placement.md), [references/abbreviation-rules.md](references/abbreviation-rules.md).
 
-> **Calibration source.** The thresholds (≤ 8% bullets, orange always italic, `#full` height cap, fit bands) were measured on one hand-made supply-chain sheet that fits exactly one page in Word. They are starting points; the only hard requirement is that the sheet is a valid file that fits the user's page budget.
+> **Calibration source.** The thresholds (≤ 8% bullets, orange always italic, `#full` height cap, fit bands) were measured on one hand-made supply-chain sheet that fits exactly one page in Word. The highlight budgets were also checked against a real user who rejected a sheet with ~2 blue phrases and ~0.9 orange per paragraph as "too many". They are starting points; the only hard requirement is that the sheet is a valid file that fits the user's page budget.
+
+### Colour scheme and user overrides (`style.json`)
+The scheme above (black body, blue `#215E99` headers, blue underline key phrases, orange concepts) is the default. Keep it unless the user **clearly asks** for something else ("titles in 156082", "no underlines", "no orange"). Then:
+1. Write the change to `<work_dir>/style.json`, overriding only the roles the user named:
+   ```json
+   {"heading": {"color": "156082"}, "key_phrase": "off"}
+   ```
+   Roles: `heading` (`## …`, `## Lead::`, `[blue-b:…]`), `key_phrase` (`++…++`), `concept` (`***…***`), `label` (`__…__`). Fields: `color`, `bold`, `italic`, `underline`; `"off"` renders the role as plain black. `build`, `estimate` and `verify --style` all read it.
+2. **Read the request literally.** "Cancel / remove X" means X becomes plain black text. It does not mean moving X to another colour or to bold. A colour named "for titles" is for titles only; never reuse it for body phrases, or the titles stop standing out.
+3. Say in one line what you changed, and keep the override for the rest of the sheet (and later edits) until the user changes it again.
+
+### Highlight-only mode (the sheet is already written)
+When the user says the content is final ("skip content modification", "only highlight / adjust colour"), the sheet is a finished `.docx`, often with its own fonts and banners:
+- Do **not** run the content phases (1.5, 1.6 B, 2, 3) and do **not** rebuild from `draft.md`; a rebuild replaces the user's fonts and layout.
+- Read it with `extract-docx` (the `draft.md` shows current highlights), decide highlights with rules 2–3, and apply them in place with `restyle-docx`. Never change a character.
+  ```bash
+  python3 "<skill_dir>/scripts/build.py" restyle-docx "<sheet.docx>" --spec-json "<work_dir>/restyle.json" -o "<pwd>/<sheet> highlighted.docx" [--style "<work_dir>/style.json"] [--dry-run]
+  ```
+  ```json
+  {"clear": [{"role": "key_phrase"}, {"role": "concept"}],
+   "headings": [{"pattern": "^\\d+\\.\\d+\\s"}],
+   "mark": [{"text": "Spurious Regression", "role": "concept"},
+            {"text": "E(b|X)=β", "role": "key_phrase", "in": "Unbiased"},
+            {"text": "Fail to reject", "role": "key_phrase", "all": true}]}
+  ```
+  - `clear` (body text only; titles are skipped): `concept` becomes black bold (`label`), `key_phrase` becomes plain black. `{"color": "156082"}` clears runs of one colour. `"to"` picks another role.
+  - `headings`: paragraphs whose text matches the regex get the `heading` role (with `style.json`, the user's title colour).
+  - `mark`: the exact phrase, as one piece even across Word runs. `in` = text of the paragraph it is in; `all: true` marks every occurrence (default: the first). Roles: `heading`, `key_phrase`, `concept`, `label`, `plain`.
+  - The output reports `unmatched` phrases (fix the text and re-run), `chars_made_bold` (bold text is wider; many newly bold characters can push a full sheet onto another page), and `highlight_after` with any over-highlighting `warnings`. The input file is never overwritten, and the run aborts if any text would change.
+- A typical round: `clear` everything the user called too much, then `mark` a short, chosen list. Show the user the list (phrase → role) for the first sections before applying to the whole sheet.
 
 ---
 
@@ -61,7 +91,7 @@ Grammar, page geometry and image rules in full: [CHEATSHEET.md](CHEATSHEET.md), 
 
 ## Run Order at a Glance
 
-Do these steps in order. **STOP** means: send the user your findings and wait for their answer before the next step.
+Do these steps in order. **STOP** means: send the user your findings and wait for their answer before the next step. If the user says the content is final and only wants highlighting or colours changed, use **Highlight-only mode** (above) instead.
 
 1. **Ingest** the input into `draft.md` (Phase 1).
 2. **Structure review**: AI notes, order, repeats, formula pictures, screenshot margins (Phase 1.5). **STOP.**
@@ -157,10 +187,10 @@ Run these checks and discuss the findings with the user in one message, grouped 
 The engine only deletes a fixed list of filler phrases ("it is important to note that") and only *warns* about highlighting. Rough notes are usually full sentences, highlighted in some places and not in others. Rewriting and highlighting are your job. Work through every section; do not skip sections because they "look fine".
 
 **A. Decide every highlight again.** The draft's existing colours, bold and underlines are hints, not decisions. For each paragraph:
-1. **Orange `***Term***`**: the one named concept the paragraph defines, or an aspect cue (`***Exam trap***:`). At most 1–2 per paragraph.
-2. **Blue `++…++`**: 1–4 short phrases a student must recall in the exam: the defining property, the key contrast, an equivalence or rule, a trap. A phrase is 1–5 words, never a whole sentence.
-3. **Plain black**: everything else.
-4. Keep a user highlight that fits these rules, change one that does not (e.g. a whole underlined sentence → underline its key 2–4 words), add missing ones.
+1. **Orange `***Term***`**: only a named concept the paragraph defines, about one per subsection. A generic label (`Why:`, `Model:`, `Purpose:`) is `__black bold__`, not orange.
+2. **Blue `++…++`**: 0–1 phrase a student must recall in the exam (rarely 2): the defining property, the key contrast, a rule, a trap. A phrase is 1–5 words, never a whole sentence; a formula is underlined whole.
+3. **Plain black**: everything else, which is most of the text.
+4. Keep a user highlight that fits these rules, change one that does not (e.g. a whole underlined sentence → underline its key 2–4 words). If the user already highlighted carefully, add little.
 5. A standalone title line (ALL CAPS, or a bold line on its own) becomes `## Title` in normal case.
 
 **B. Compress to note style.** Apply these rewrites in order; each must keep the fact:
@@ -184,7 +214,7 @@ Each ON clause specifies the join condition for the table being joined, making t
 After (3 lines):
 ```
 ## Joins (column op) vs. Set Ops (row op)
-***Inner Join***: ++combines rows++ of ≥2 tables ++on matching values++; ++INNER JOIN = JOIN++. Each ++ON++ = join condition of the table being joined (clearer query).
+***Inner Join***: combines rows of ≥2 tables ++on matching values++; INNER JOIN = JOIN. Each ON = join condition of the table being joined (clearer query).
 ```
 
 Before (a whole sentence underlined, the term not marked):
@@ -202,7 +232,7 @@ After:
 ```bash
 python3 "<skill_dir>/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
 ```
-Fix any `style_diagnostics.style_warnings` (bullet wall, orange overuse, unwrapped LaTeX) before going on. `math` shows formula count, `tall_formulas` and `lines_saved_if_compacted`.
+Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, too much orange, generic labels in orange, title colour in body text, unwrapped LaTeX) before going on. There is no warning for too little highlighting. `math` shows formula count, `tall_formulas` and `lines_saved_if_compacted`.
 
 #### MANDATORY INTERACTIVE CHECKPOINT: stop and ask before condensing or building
 Unless the user explicitly asked for a non-interactive run, STOP after `estimate` and ask:
@@ -242,6 +272,6 @@ Unless the user explicitly asked for a non-interactive run, STOP after `estimate
    - **Real page check (opt-in, macOS + Microsoft Word):** `verify ... --render` measures the real layout in Word (`page_fit_source: "microsoft_word_render"`). It opens a copy from Word's sandbox folder (no file-access prompt); if Word is not running it starts hidden and quits afterwards, but if the user has Word open the copy opens inside their session, which interrupts them. `render.filled_pages` shows where the last text ends (e.g. `0.995`) and `render.spare_lines_approx` how many lines are left (negative = overflow). Offer it when the result is borderline; do not run it without the user's agreement.
    - Without `--render`, page fit comes from the line model, which is accurate to about ±0.025 pages. If `page_fit_source` is `line_model_estimate_uncertain`, tell the user the result is borderline and ask them to check in Word, or trim a few lines.
    - Do not run `--render` / `render` without the user's explicit agreement at that moment: it drives the user's Microsoft Word and can interrupt their work.
-   - `all_passed` covers structural checks only: valid OpenXML, landscape, 4 columns, image/table bounds, page fit. Style heuristics are in `style_warnings`; pass them on as suggestions, not failures.
+   - `all_passed` covers structural checks only: valid OpenXML, landscape, 4 columns, image/table bounds, page fit. Style heuristics are in `style_warnings` (`highlighting_selective`, `orange_bound_with_italic`, `bullet_ratio_within_limit`, `no_raw_latex_text`) with details in `highlight.warnings`; pass them on as suggestions, not failures. Pass `--style <work_dir>/style.json` when the user has overrides.
    - If the sheet overflows, go back to Phase 3 with the measured overflow (`spare_lines_approx`) and ask what to trim.
 3. Report pages, last-column fill, images, tables, any style warnings, and a clickable `file://` link.

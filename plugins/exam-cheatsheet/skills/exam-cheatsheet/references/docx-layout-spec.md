@@ -17,11 +17,11 @@
 - **Black bold** (`#000000` + `<w:b/>`): `# Module Title`, `__Bold Phrase__` or `[b:text]`. Module/week titles and rare structural contrast labels (`__Exam tip__`, `__Common mistakes__`).
 - **Blue bold** (`#215E99` + `<w:b/>`): `## Concept Header`, `## Lead:: body` or `[blue-b:Header]`. Sub-topic, framework or question headers.
 - **Orange bold-italic** (`#E97132` + `<w:b/>` + `<w:i/>`): `***Term***` (`**Term**` compiles identically). Orange is always italic; `verify` warns on non-italic orange.
-  - Use ONLY for named mini-concepts (`***ACID***`, `***Central Limit Theorem***`, `***Opportunity Cost***`) and aspect cues (`***Definition***:`, `***Assumptions***:`, `***Trade-off***:`, `***Exam trap***:`).
+  - Use ONLY for named concepts (`***ACID***`, `***Central Limit Theorem***`, `***Opportunity Cost***`), about one per subsection. Generic labels (`Definition:`, `Assumptions:`, `Why:`) are black bold.
   - Never for every list item, code keywords, or the parts of a ratio (`1:N`).
 - **Blue underline** (`#215E99` + `<w:u w:val="single"/>`): `++text++`, or `++**Model**++` for bold + underline.
-  - Exam-takeaway phrases inside definitions: `a ++primary key++ ++uniquely identifies++ each row`.
-  - Sub-item names under an orange cue: `***Error types***: ++Type I++ (α) … ++Type II++ (β) …`.
+  - 0–1 exam-takeaway phrase per paragraph (about 10% of the text): `a primary key ++uniquely identifies++ each row`.
+- Colours per role can be overridden by the user's `style.json` (`heading`, `key_phrase`, `concept`, `label`).
 
 ## 4. Floating Image Layout Resolution (`resolve_draft_layout_lines`)
 - **`#full` Diagrams**: Height capped at `cy <= 876,935 EMU` (~9.9 lines); width shrinks proportionally so the diagram is scaled, never squashed. When attached to a paragraph with text, `offV = heading_lines * 89535` so the diagram sits below its heading and wastes no blank paragraph.

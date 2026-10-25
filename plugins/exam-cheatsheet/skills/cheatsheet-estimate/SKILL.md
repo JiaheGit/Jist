@@ -32,7 +32,7 @@ Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`
      - `FIT`: `<= 0.988 * target_pages` (`<= 310.5 lines` for 1 EN page) — safe against Word column-break push-downs.
      - `TIGHT_FIT`: `0.988 * target_pages < pages <= target_pages` (`310.6–314.2 lines`) — borderline in Word; recommend trimming 4–8 lines.
      - `OVERFLOW`: `> target_pages` (`> 314.2 lines`).
-   - **Style Diagnostics (`style_diagnostics`)**: Check `bullet_ratio_pct` (must be `<= 8%`; reference sample is `1.9%`), `orange_bold_italic_spans` (`***...***`, bound with italics and used only for small definitions / aspect cues), and `blue_underline_spans` (`++...++`, used for sub-item terms and exam takeaways).
+   - **Style Diagnostics (`style_diagnostics`)**: Check `bullet_ratio_pct` (must be `<= 8%`; reference sample is `1.9%`), `orange_bold_italic_spans` (`***...***`, named concepts only, at most 1 per 2 paragraphs), `blue_underline_spans` (`++...++`, 0–1 exam takeaway per paragraph, under 15% of the text), and the `style_warnings` for over-highlighting.
    - **Formulas (`math`)**: number of formulas, tall formulas with their extra lines, and `lines_saved_if_compacted` (stacked fractions written as `a/b`).
    - **Projected Length After Candidate Level-2 Abbreviations**.
    - **Section Breakdown** (lines, images, and tables per module).

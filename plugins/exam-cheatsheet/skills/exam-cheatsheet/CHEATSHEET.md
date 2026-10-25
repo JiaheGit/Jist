@@ -39,11 +39,11 @@ The line model is accurate to about ±0.025 pages against real Word layout; `ver
 | Visual Role | Word Styling | Markdown in `draft.md` | Example |
 | :--- | :--- | :--- | :--- |
 | **1. Module / week title** | Black bold | `# Title` | `# Week 4: Hypothesis Testing` |
-| **2. Concept header** | Blue `#215E99` bold | `## Header` (`###`+ renders the same) | `## Normal Forms` |
+| **2. Concept header** | Blue `#215E99` bold (or the user's `style.json` heading colour) | `## Header` (`###`+ renders the same) | `## Normal Forms` |
 | **3. Inline concept header** | Blue bold lead + black body | `## Lead:: body` or `[blue-b:Lead]` | `## Mitosis:: one division, 2 identical diploid cells` |
-| **4. Named mini-concept / aspect cue** | Orange `#E97132` bold + italic | `***Term***` (`**Term**` renders the same) | `***ACID***: ++Atomicity++, ++Consistency++, ++Isolation++, ++Durability++` |
-| **5. Sub-item / exam takeaway** | Blue underline | `++text++`; `++**Model**++` = bold + underline | `the ++p-value++ is P(data this extreme ∣ H~0~)` |
-| **6. Black bold phrase** | Black bold | `__Bold Phrase__`, or `[b:text]` for identifier-like text | `__Exam tip__: show units` |
+| **4. Named concept** (about one per subsection) | Orange `#E97132` bold + italic | `***Term***` (`**Term**` renders the same) | `***ACID***: Atomicity, Consistency, Isolation, Durability` |
+| **5. Exam takeaway** (0–1 per paragraph) | Blue underline | `++text++`; `++**Model**++` = bold + underline | `the ++p-value++ is P(data this extreme ∣ H~0~)` |
+| **6. Label / black bold phrase** | Black bold | `__Bold Phrase__`, or `[b:text]` for identifier-like text | `__Why:__ …`, `__Exam tip__: show units` |
 | **7. Subscript / superscript** | `vertAlign` | `~sub~` / `^sup^` (no spaces inside) | `H~2~O`, `x^2^`, `σ^2^` |
 | **8. Literal text** | Plain | `` `code span` `` or `\+ \* \_ \~ \^` | `` `SELECT * FROM t` ``, `\~5%` |
 | **9. Formula** | Native Word equation (Cambria Math) | `$LaTeX$` | `$\hat{\beta}_1 = \frac{\sum (x_i-\bar{x})(y_i-\bar{y})}{\sum (x_i-\bar{x})^2}$` |
@@ -65,13 +65,15 @@ The line model is accurate to about ±0.025 pages against real Word layout; `ver
 
 ### Rule A: No bullet walls (≤ 8% bullets)
 - Word bullets indent by `144 dxa` and give every short item its own line. Prefer:
-  1. **Inline run-on packing**: `***Assumptions***: 1. ++independence++ 2. ++normality++ (n ≥ 30 via CLT) 3. ++equal variance++.`
+  1. **Inline run-on packing**: `__Assumptions:__ 1. independence 2. normality (n ≥ 30 via CLT) 3. equal variance.`
   2. **Flush-left lines** without `- ` when items need separate lines.
   3. **Compact tables** for 3+ items with parallel attributes.
 
-### Rule B: Orange is selective and always italic
-- Orange marks **named mini-concepts** (`***Central Limit Theorem***`, `***Opportunity Cost***`, `***Krebs Cycle***`) and **aspect cues** (`***Definition***:`, `***Trade-off***:`, `***Exam trap***:`).
-- Sub-items under an orange cue use blue underline or plain black. Code keywords and ratios (`SELECT`, `1:N`) are never orange.
+### Rule B: Highlights are selective
+- Orange (always bold + italic) marks **named concepts** only (`***Central Limit Theorem***`, `***Opportunity Cost***`, `***Krebs Cycle***`), about one per subsection. Generic labels (`Why:`, `Model:`, `Definition:`, `Exam trap:`) are black bold `__…__`. Code keywords and ratios (`SELECT`, `1:N`) are never orange.
+- Blue underline marks 0–1 exam takeaway per paragraph (about 10% of the text), a formula as one piece.
+- `estimate` and `verify` warn when key phrases exceed 15% of body text or 1 per paragraph, when orange exceeds 1 per 2 paragraphs, on generic labels in orange, and when the title colour is used as bold inside body text. They never warn about too little highlighting.
+- The user may override colours with `style.json` (see SKILL.md, "Colour scheme and user overrides").
 
 ### Rule C: Compact code
 - Do not leave trivial delimiters (`BEGIN`, `END;`, `)`, `}`) on their own lines; pack short code onto 1–3 dense lines, inside backticks when it contains `*`, `_` or `+`.

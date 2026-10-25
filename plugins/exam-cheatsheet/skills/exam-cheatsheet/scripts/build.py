@@ -9,7 +9,8 @@ Zero-dependency Python 3 script for:
 4. estimate      : Calculate Raw vs. Pass-1 Condensed line/column/page budget (6pt EN / 5pt CN) & suggest adjustments
 5. condense      : Apply Pass-1 light tightening, Tier-1 symbols, Tier-2 abbreviations, and line packing
 6. build         : Compile draft.md + assets/ into 4-column A4 Landscape Microsoft Word (.docx)
-7. verify        : Validate generated .docx structure, page fit, image bounds, tables, and 3-color hierarchy
+7. verify        : Validate generated .docx structure, page fit, image bounds, tables; warn on over-highlighting
+7b. restyle-docx : Highlight-only edit of a finished .docx (titles, clear/mark highlights; text untouched)
 8. render        : Measure real page count / fill by laying the .docx out in Microsoft Word (macOS)
 9. outline / reorder / redundancy : structure review (section order, AI notes, repeated content)
 10. math-scan / transcribe-check  : LaTeX formulas ($...$ -> native Word equations) and picture-vs-typed space check
@@ -90,6 +91,49 @@ COLOR_BLACK = "000000"
 COLOR_BLUE = "215E99"
 COLOR_BLUE_ALT = "156082"
 COLOR_ORANGE = "E97132"
+COLOR_WHITE = "FFFFFF"
+
+# House colour scheme, by role. It stays the default; a style.json (only written when the user explicitly
+# asks for a different look, e.g. "titles in 156082, no underlines") overrides individual role fields.
+#   heading    : ## concept headers, ## Lead:: inline headers, [blue-b:...]
+#   key_phrase : ++...++ exam takeaways (++**...**++ adds bold)
+#   concept    : ***...*** / **...** named mini-concepts
+#   label      : black bold lead labels (__Model:__); also what a cleared concept becomes in restyle-docx
+DEFAULT_STYLE = {
+    "heading": {"color": COLOR_BLUE, "bold": True, "italic": False, "underline": False},
+    "key_phrase": {"color": COLOR_BLUE, "bold": False, "italic": False, "underline": True},
+    "concept": {"color": COLOR_ORANGE, "bold": True, "italic": True, "underline": False},
+    "label": {"color": COLOR_BLACK, "bold": True, "italic": False, "underline": False},
+    "plain": {"color": COLOR_BLACK, "bold": False, "italic": False, "underline": False},
+}
+STYLE = json.loads(json.dumps(DEFAULT_STYLE))
+
+
+def load_style_profile(path=None) -> dict:
+    """Merge a user style.json onto DEFAULT_STYLE and make it the active STYLE.
+
+    A role may be given as a partial dict ({"color": "156082"}) or as "off" (renders as plain black).
+    """
+    global STYLE
+    style = json.loads(json.dumps(DEFAULT_STYLE))
+    if path and Path(path).exists():
+        user = json.loads(Path(path).read_text(encoding="utf-8"))
+        for role, spec in user.items():
+            if role not in style:
+                continue
+            if spec == "off":
+                style[role] = dict(DEFAULT_STYLE["plain"])
+            elif isinstance(spec, dict):
+                for k, v in spec.items():
+                    style[role][k] = v.upper().lstrip("#") if k == "color" else bool(v)
+    STYLE = style
+    return style
+
+
+def _role_style(role: str, **extra) -> dict:
+    s = dict(STYLE[role])
+    s.update(extra)
+    return s
 
 # Tier-1 Safe Universal Replacements (Lossless)
 TIER1_VERBOSE_PHRASES = [
@@ -885,12 +929,15 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
         else:
             packed_lines.append(line)
 
-    # 5. If Orange Bold-Italic (***...***) is overused relative to Blue Underlined (++...++),
-    # demote code/SQL literals, math bounds, numbered step labels, and consecutive sub-items to ++...++
+    # 5. If Orange Bold-Italic (***...***) is overused (more than MAX_CONCEPT_SPANS_PER_PARA per body line),
+    # demote code/SQL literals, math bounds, numbered step labels and consecutive sub-items to black bold labels
     joined_now = "\n".join(packed_lines)
     orange_cnt = len(re.findall(r"\*\*\*(?:(?!\*\*\*).)+\*\*\*", joined_now))
-    blue_u_cnt = len(re.findall(r"\+\+(?:(?!\+\+).)+\+\+", joined_now))
-    if orange_cnt > 10 and blue_u_cnt < max(5, int(orange_cnt * 0.4)):
+    body_line_cnt = sum(1 for ln in packed_lines if ln.strip() and not ln.strip().startswith(("#", "|", "<!--")))
+
+    def _label(t: str) -> str:
+        return f"[b:{t}]" if re.fullmatch(r"[a-z0-9_]+", t) else f"__{t}__"
+    if orange_cnt > 10 and orange_cnt > MAX_CONCEPT_SPANS_PER_PARA * max(1, body_line_cnt):
         consec_orange_lead = 0
         rebalanced_lines = []
         for line in packed_lines:
@@ -902,19 +949,19 @@ def normalize_style_and_bullets(md_text: str, max_bullet_ratio: float = 0.08) ->
             imgs, txt = split_md_images_and_text(line)
             txt, math_saved = shield_math(txt)
             orig_t = txt
-            # Convert quoted code/SQL clauses like ***'COUNT(*)'*** or ***'INNER JOIN'*** to ++...++
-            txt = re.sub(r"\*\*\*('[^']+'|`[^`]+`)\*\*\*", r"++\1++", txt)
-            # Convert math/bound expressions like ***min = 0***, ***max = 1*** to ++...++
-            txt = re.sub(r"\*\*\*((?:min|max)\s*[=<>≥≤][^✨*]+?)\*\*\*", r"++\1++", txt)
-            # Convert numbered step prefixes like 1. ***Single RHS***: to 1. ++Single RHS++:
-            txt = re.sub(r"^(\d+\.\s+)\*\*\*((?:(?!\*\*\*).)+)\*\*\*", r"\1++\2++", txt)
+            # Quoted code/SQL clauses like ***'COUNT(*)'*** or ***'INNER JOIN'***
+            txt = re.sub(r"\*\*\*('[^']+'|`[^`]+`)\*\*\*", lambda m: _label(m.group(1)), txt)
+            # Math/bound expressions like ***min = 0***, ***max = 1***
+            txt = re.sub(r"\*\*\*((?:min|max)\s*[=<>≥≤][^✨*]+?)\*\*\*", lambda m: _label(m.group(1)), txt)
+            # Numbered step prefixes like 1. ***Single RHS***:
+            txt = re.sub(r"^(\d+\.\s+)\*\*\*((?:(?!\*\*\*).)+)\*\*\*", lambda m: m.group(1) + _label(m.group(2)), txt)
 
             # Track consecutive lines starting with ***Term***: under the same heading
             m_lead = re.match(r"^\*\*\*((?:(?!\*\*\*).)+)\*\*\*(:.*)$", txt)
             if m_lead:
                 consec_orange_lead += 1
                 if consec_orange_lead >= 2:
-                    txt = f"++{m_lead.group(1)}++{m_lead.group(2)}"
+                    txt = _label(m_lead.group(1)) + m_lead.group(2)
             else:
                 consec_orange_lead = 0
 
@@ -1738,21 +1785,36 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
             f"Bullet wall detected ({bullet_line_count}/{body_para_count} = {bullet_ratio_pct}% > 8.0% max; the calibration sheet has 1.9%). "
             "Convert '- ' lists into flush-left paragraphs, inline '1. ... 2. ...' / ';' run-on packing, or TableGrid tables."
         )
-    # Scaled to draft length: the calibration sheet has ~0.5 blue spans per body paragraph (79 / 160),
-    # so a short but well-highlighted excerpt is not flagged
-    min_blue_spans = max(1, round(0.25 * body_para_count))
-    if blue_u_spans_count < min_blue_spans:
-        style_warnings.append(
-            f"Low Blue Underlined (++...++) usage ({blue_u_spans_count} spans for {body_para_count} body paragraphs; "
-            f"expected at least {min_blue_spans}, the calibration sheet has ~1 per 2 paragraphs). "
-            "Use ++...++ for core exam takeaways and sub-item terms under an Orange cue."
-        )
-    if orange_spans_count > max(15, int(blue_u_spans_count * 1.5)):
-        style_warnings.append(
-            f"Orange Bold-Italic (***...***) overused ({orange_spans_count} orange vs {blue_u_spans_count} blue-underline spans). "
-            "Reserve Orange Bold-Italic ONLY for interesting small definitions/named mini-concepts or compact aspect cues (e.g. ***Definition***:), "
-            "and use ++Blue Underlined++ or plain black for sub-items."
-        )
+    # Only too MUCH highlighting is flagged (same limits as verify); a sparse sheet is the user's choice
+    body_text_chars = key_chars = heading_look_paras = 0
+    generic = []
+    for rl in raw_lines:
+        s = rl.strip()
+        if not s or s.startswith("<!--") or s.startswith("|") or s.startswith("#"):
+            continue
+        _, clean_t = split_md_images_and_text(rl)
+        body_text_chars += len(strip_md_formatting(clean_t))
+        parts = [p for p in TOKEN_RE.split(clean_t) if p]
+        for i, part in enumerate(parts):
+            if part.startswith("++") and part.endswith("++") and len(part) > 4:
+                key_chars += len(_token_inner_text(part))
+            elif part.startswith("**") and part.endswith("**") and is_generic_label(_token_inner_text(part)):
+                generic.append(_token_inner_text(part))
+        if re.search(r".\[blue-b:", clean_t.strip()):
+            heading_look_paras += 1
+    draft_highlight = {
+        "body_paragraphs": body_para_count,
+        "heading_color": STYLE["heading"]["color"],
+        "key_phrase_spans": blue_u_spans_count,
+        "key_phrase_spans_per_para": round(blue_u_spans_count / max(1, body_para_count), 2),
+        "key_phrase_char_share_pct": round(100.0 * key_chars / max(1, body_text_chars), 1),
+        "concept_spans": orange_spans_count,
+        "concept_spans_per_para": round(orange_spans_count / max(1, body_para_count), 2),
+        "underlined_runs": 0,
+        "body_paras_with_title_colour_bold": heading_look_paras,
+        "generic_labels_in_concept_colour": generic,
+    }
+    style_warnings.extend(highlight_warnings(draft_highlight))
 
     if unwrapped_latex_lines:
         style_warnings.append(
@@ -1981,21 +2043,21 @@ def _classify_token(part: str):
     if len(part) == 2 and part.startswith("\\"):
         return part[1], None
     if part.startswith("++**") and part.endswith("**++"):
-        return part[4:-4], {"color": COLOR_BLUE, "bold": True, "underline": True}
+        return part[4:-4], _role_style("key_phrase", bold=True)
     if part.startswith("++") and part.endswith("++") and len(part) > 4:
-        return part[2:-2], {"color": COLOR_BLUE, "underline": True}
+        return part[2:-2], _role_style("key_phrase")
     if part.startswith("[blue-b:") and part.endswith("]"):
-        return part[8:-1], {"color": COLOR_BLUE, "bold": True}
+        return part[8:-1], _role_style("heading")
     if part.startswith("[orange:") and part.endswith("]"):
-        return part[8:-1], {"color": COLOR_ORANGE}
+        return part[8:-1], {"color": STYLE["concept"]["color"]}
     if part.startswith("[b:") and part.endswith("]"):
-        return part[3:-1], {"color": COLOR_BLACK, "bold": True}
+        return part[3:-1], _role_style("label")
     if part.startswith("***") and part.endswith("***") and len(part) > 6:
-        return part[3:-3].strip("*_"), {"color": COLOR_ORANGE, "bold": True, "italic": True}
+        return part[3:-3].strip("*_"), _role_style("concept")
     if part.startswith("**") and part.endswith("**") and len(part) > 4:
-        return part[2:-2].strip("*_"), {"color": COLOR_ORANGE, "bold": True, "italic": True}
+        return part[2:-2].strip("*_"), _role_style("concept")
     if part.startswith("__") and part.endswith("__") and len(part) > 4:
-        return part[2:-2], {"color": COLOR_BLACK, "bold": True}
+        return part[2:-2], _role_style("label")
     if part.startswith("~") and part.endswith("~") and len(part) > 2:
         return part[1:-1], {"vert": "subscript"}
     if part.startswith("^") and part.endswith("^") and len(part) > 2:
@@ -2131,10 +2193,12 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
         body_part = txt[3:]
         if "::" in body_part:
             lead, rest = body_part.split("::", 1)
-            p.append(make_text_run(lead, preset, COLOR_BLUE, bold=True))
+            h = STYLE["heading"]
+            p.append(make_text_run(lead, preset, h["color"], bold=h["bold"], italic=h["italic"], underline=h["underline"]))
             append_inline_runs(p, rest, preset, default_color=COLOR_BLACK, default_bold=False)
         else:
-            append_inline_runs(p, body_part, preset, default_color=COLOR_BLUE, default_bold=True)
+            append_inline_runs(p, body_part, preset, default_color=STYLE["heading"]["color"],
+                               default_bold=STYLE["heading"]["bold"])
     else:
         append_inline_runs(p, txt, preset, default_color=COLOR_BLACK, default_bold=False)
 
@@ -2508,6 +2572,160 @@ def render_page_fit(docx_path: Path, target_pages: int = 1) -> dict:
     }
 
 
+# Highlight budget. On the hand-made calibration sheet ~10% of body characters are key phrases (~0.4 spans per
+# body paragraph) and ~0.4 concept spans per body paragraph. A real-user test (stats course, Oct 2026) showed
+# models over-highlighting at 26% / 3.1 key spans and 0.84 concept spans per paragraph, which the user rejected
+# as "too many"; the user's corrected sheet had ~0.14 concept spans per paragraph. Warn above these limits.
+MAX_KEY_PHRASE_CHAR_SHARE = 0.15
+MAX_KEY_PHRASE_SPANS_PER_PARA = 1.0
+MAX_CONCEPT_SPANS_PER_PARA = 0.5
+MAX_HEADING_LOOK_PARA_SHARE = 0.10
+# Generic lead labels: they open an aspect of a concept but are not themselves a concept worth orange
+_GENERIC_LABELS = {"definition", "def", "why", "how", "what", "example", "examples", "e.g.", "note", "notes",
+                   "model", "purpose", "goal", "idea", "intuition", "steps", "process", "method", "formula",
+                   "result", "results", "summary", "key", "tip", "warning", "limitation", "limitations", "decision",
+                   "pros", "cons", "advantages", "disadvantages", "types", "assumptions", "assumption", "logic",
+                   "interpretation", "meaning", "use", "usage", "application", "test", "h0", "h₀", "mechanism"}
+
+
+def is_generic_label(text: str) -> bool:
+    t = text.strip().strip(":：?？()（）").strip().lower()
+    return t in _GENERIC_LABELS or t.split(" ")[0] in {"why", "how", "what"}
+
+
+def _run_format(r) -> dict:
+    """Effective direct formatting of a <w:r> (color / bold / italic / underline)."""
+    rPr = r.find("w:rPr", NS)
+
+    def on(tag):
+        el = rPr.find(f"w:{tag}", NS) if rPr is not None else None
+        if el is None:
+            return False
+        return el.attrib.get(f"{{{NS['w']}}}val", "true") not in ("0", "false", "none")
+    c_el = rPr.find("w:color", NS) if rPr is not None else None
+    color = (c_el.attrib.get(f"{{{NS['w']}}}val", "") if c_el is not None else "").upper()
+    return {"color": color if color not in ("", "AUTO") else COLOR_BLACK,
+            "bold": on("b"), "italic": on("i"), "underline": on("u")}
+
+
+def _text_runs(p_el) -> list:
+    """(run, text) for every visible text run of a paragraph."""
+    out = []
+    for r in _iter_paragraph_runs(p_el):
+        if r.tag != f"{{{NS['w']}}}r":
+            continue
+        t = "".join(x.text or "" for x in r.findall("w:t", NS))
+        if t:
+            out.append((r, t))
+    return out
+
+
+def is_heading_paragraph(runs: list) -> bool:
+    """A paragraph whose visible text is all bold in one colour (section banner, n.n title, ## header)."""
+    fmts = [_run_format(r) for r, t in runs if t.strip()]
+    return bool(fmts) and all(f["bold"] for f in fmts) and len({f["color"] for f in fmts}) == 1
+
+
+def classify_run_role(fmt: dict, style: dict = None) -> str:
+    """concept (orange-like), key_phrase (underlined or coloured regular text), colored_bold, label or plain."""
+    style = style or STYLE
+    if fmt["color"] in (style["concept"]["color"], COLOR_ORANGE) and fmt["color"] != COLOR_BLACK:
+        return "concept"
+    if fmt["underline"]:
+        return "key_phrase"
+    if fmt["color"] not in (COLOR_BLACK, COLOR_WHITE):
+        return "colored_bold" if fmt["bold"] else "key_phrase"
+    return "label" if fmt["bold"] else "plain"
+
+
+def _paragraph_spans(runs: list, style: dict) -> list:
+    """Merge consecutive runs of the same role into spans: [(role, text, first_fmt, starts_paragraph)]."""
+    spans = []
+    for r, t in runs:
+        fmt = _run_format(r)
+        role = classify_run_role(fmt, style)
+        if spans and (spans[-1][0] == role or not t.strip()):
+            spans[-1][1] += t
+        else:
+            spans.append([role, t, fmt, not spans])
+    return spans
+
+
+def docx_highlight_metrics(body, style: dict = None) -> dict:
+    """Highlight density of a sheet's body paragraphs (headings excluded) plus over-highlighting warnings."""
+    style = style or STYLE
+    paras = [_text_runs(p) for p in body.iter(f"{{{NS['w']}}}p")]
+    paras = [runs for runs in paras if "".join(t for _, t in runs).strip()]
+    headings = [runs for runs in paras if is_heading_paragraph(runs)]
+    body_paras = [runs for runs in paras if not is_heading_paragraph(runs)]
+    heading_colors = {}
+    for runs in headings:
+        c = _run_format(runs[0][0])["color"]
+        if c not in (COLOR_BLACK, COLOR_WHITE):
+            heading_colors[c] = heading_colors.get(c, 0) + 1
+    heading_color = max(heading_colors, key=heading_colors.get) if heading_colors else None
+
+    body_chars = key_chars = key_spans = concept_spans = heading_look_paras = underline_runs = 0
+    generic_concepts = []
+    for runs in body_paras:
+        body_chars += sum(len(t) for _, t in runs)
+        underline_runs += sum(_run_format(r)["underline"] for r, _ in runs)
+        heading_look = False
+        for role, text, fmt, first in _paragraph_spans(runs, style):
+            if role == "key_phrase":
+                key_spans += 1
+                key_chars += len(text)
+            elif role == "concept":
+                concept_spans += 1
+                if is_generic_label(text):
+                    generic_concepts.append(text.strip())
+            # Title-coloured bold after the paragraph's lead label makes body text look like a title
+            elif role == "colored_bold" and not first and fmt["color"] == heading_color:
+                heading_look = True
+        heading_look_paras += heading_look
+
+    n = max(1, len(body_paras))
+    m = {
+        "body_paragraphs": len(body_paras),
+        "heading_paragraphs": len(headings),
+        "heading_color": heading_color,
+        "key_phrase_spans": key_spans,
+        "key_phrase_spans_per_para": round(key_spans / n, 2),
+        "key_phrase_char_share_pct": round(100.0 * key_chars / max(1, body_chars), 1),
+        "concept_spans": concept_spans,
+        "concept_spans_per_para": round(concept_spans / n, 2),
+        "underlined_runs": underline_runs,
+        "body_paras_with_title_colour_bold": heading_look_paras,
+        "generic_labels_in_concept_colour": generic_concepts,
+    }
+    m["warnings"] = highlight_warnings(m, style)
+    return m
+
+
+def highlight_warnings(m: dict, style: dict = None) -> list:
+    """Over-highlighting warnings from docx_highlight_metrics / draft metrics (same keys)."""
+    style = style or STYLE
+    w = []
+    # Ratios are noise on a few lines, so each budget applies from 5 spans on
+    if m["key_phrase_spans"] >= 5 and (m["key_phrase_char_share_pct"] > MAX_KEY_PHRASE_CHAR_SHARE * 100 or
+                                       m["key_phrase_spans_per_para"] > MAX_KEY_PHRASE_SPANS_PER_PARA):
+        w.append(f"Too many key phrases: {m['key_phrase_char_share_pct']}% of body text, "
+                 f"{m['key_phrase_spans_per_para']} spans per paragraph (limits {int(MAX_KEY_PHRASE_CHAR_SHARE * 100)}% / "
+                 f"{MAX_KEY_PHRASE_SPANS_PER_PARA}). Keep only what a student must recall; most paragraphs need 0-1.")
+    if m["concept_spans"] >= 5 and m["concept_spans_per_para"] > MAX_CONCEPT_SPANS_PER_PARA:
+        w.append(f"Too much concept colour: {m['concept_spans']} spans = {m['concept_spans_per_para']} per paragraph "
+                 f"(limit {MAX_CONCEPT_SPANS_PER_PARA}). Reserve it for named concepts, about one per subsection.")
+    if m["generic_labels_in_concept_colour"]:
+        w.append("Generic labels in concept colour (keep them black bold): "
+                 + ", ".join(sorted(set(m["generic_labels_in_concept_colour"]))[:15]))
+    if m["body_paras_with_title_colour_bold"] > MAX_HEADING_LOOK_PARA_SHARE * max(1, m["body_paragraphs"]):
+        w.append(f"Title colour #{m['heading_color']} used as bold inside {m['body_paras_with_title_colour_bold']} of "
+                 f"{m['body_paragraphs']} body paragraphs, so titles no longer stand out. Keep the title colour for titles.")
+    if not style["key_phrase"]["underline"] and m["underlined_runs"]:
+        w.append(f"{m['underlined_runs']} underlined runs, but the style profile turns underlines off.")
+    return w
+
+
 def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int = None, expected_tables: int = None, render: bool = False) -> dict:
     """Verify a generated .docx cheat sheet against all template and OpenXML integrity constraints."""
     with zipfile.ZipFile(docx_path, "r") as z:
@@ -2637,14 +2855,13 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "image_count_matches": (expected_images is None) or (len(drawings) == expected_images),
         "table_count_matches": (expected_tables is None) or (len(tables) == expected_tables),
     }
-    # Style checks are house-style heuristics calibrated on one reference sheet; they are reported as
-    # warnings (style_passed) so a valid sheet that, say, uses no orange at all is not rejected.
+    # Style checks are house-style heuristics; they are reported as warnings (style_passed), never failures.
+    # They only warn about too MUCH highlighting: a sparse or uncoloured sheet is the user's choice.
+    highlight = docx_highlight_metrics(body)
     style_checks = {
-        "has_3_color_hierarchy": {COLOR_BLACK, COLOR_BLUE, COLOR_ORANGE}.issubset(colors_used),
-        "orange_bound_with_italic": orange_bold_non_italic_runs == 0,
-        "orange_selective_vs_blue_underline": underlines_count >= max(5, int((orange_bold_italic_runs + orange_bold_non_italic_runs) * 0.4)),
+        "orange_bound_with_italic": orange_bold_non_italic_runs == 0 or not STYLE["concept"]["italic"],
         "bullet_ratio_within_limit": bullet_ratio <= 0.08,
-        "has_underlined_emphasis": underlines_count >= 5,
+        "highlighting_selective": not highlight["warnings"],
         "no_raw_latex_text": not raw_latex_in_text,
     }
     checks = {**structural_checks, **style_checks}
@@ -2654,6 +2871,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "all_passed": all(structural_checks.values()),
         "style_passed": all(style_checks.values()),
         "style_warnings": [name for name, ok in style_checks.items() if not ok],
+        "highlight": highlight,
         "page_fit_source": page_fit_source,
         "render": render_res,
         "checks": checks,
@@ -2673,6 +2891,233 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
             "estimated_lines": est["total_lines"],
             "estimated_pages": est["estimated_pages"],
         },
+    }
+
+
+# ============================================================================
+# 7b. RESTYLE-DOCX (highlight-only edit of a finished sheet: text and layout untouched)
+# ============================================================================
+# A finished sheet (often hand-made, with its own fonts and banners) must not be rebuilt from draft.md just to
+# change highlights. restyle-docx edits run formatting in place: it splits runs at phrase boundaries, never
+# changes a character, and checks that afterwards.
+
+# CT_RPr child order (ECMA-376); Word rejects run properties out of this order
+_RPR_ORDER = ["rStyle", "rFonts", "b", "bCs", "i", "iCs", "caps", "smallCaps", "strike", "dstrike", "outline",
+              "shadow", "emboss", "imprint", "noProof", "snapToGrid", "vanish", "webHidden", "color", "spacing", "w",
+              "kern", "position", "sz", "szCs", "highlight", "u", "effect", "bdr", "shd", "fitText", "vertAlign",
+              "rtl", "cs", "em", "lang", "eastAsianLayout", "specVanish", "oMath"]
+
+
+def _rpr_set(rPr, tag: str, val=None, present: bool = True):
+    """Add/replace (present=True) or remove a run property, keeping schema order."""
+    for el in rPr.findall(f"w:{tag}", NS):
+        rPr.remove(el)
+    if not present:
+        return
+    el = ET.Element(f"{{{NS['w']}}}{tag}")
+    if val is not None:
+        el.set(f"{{{NS['w']}}}val", val)
+    rank = _RPR_ORDER.index(tag)
+    pos = len(rPr)
+    for i, child in enumerate(rPr):
+        name = child.tag.split("}")[-1]
+        if name in _RPR_ORDER and _RPR_ORDER.index(name) > rank:
+            pos = i
+            break
+    rPr.insert(pos, el)
+
+
+def _apply_role_format(r, fmt: dict):
+    rPr = r.find("w:rPr", NS)
+    if rPr is None:
+        rPr = ET.Element(f"{{{NS['w']}}}rPr")
+        r.insert(0, rPr)
+    for tag in ("b", "bCs"):
+        _rpr_set(rPr, tag, present=fmt["bold"])
+    for tag in ("i", "iCs"):
+        _rpr_set(rPr, tag, present=fmt["italic"])
+    _rpr_set(rPr, "color", fmt["color"])
+    _rpr_set(rPr, "u", "single", present=fmt["underline"])
+    # Source files are not always in schema order (e.g. color after sz); re-sort the runs we touch
+    rank = {name: i for i, name in enumerate(_RPR_ORDER)}
+    kids = sorted(list(rPr), key=lambda c: rank.get(c.tag.split("}")[-1], len(_RPR_ORDER)))
+    for c in list(rPr):
+        rPr.remove(c)
+    rPr.extend(kids)
+
+
+def _split_run(r, k: int, parent_map: dict):
+    """Split a single-<w:t> run at character k; returns the new right-hand run, or None if not splittable."""
+    kids = [c for c in r if c.tag != f"{{{NS['w']}}}rPr"]
+    if len(kids) != 1 or kids[0].tag != f"{{{NS['w']}}}t":
+        return None
+    t_el = kids[0]
+    text = t_el.text or ""
+    if not 0 < k < len(text):
+        return None
+    parent = parent_map[r]
+    right = ET.fromstring(ET.tostring(r))
+    for el, part in ((t_el, text[:k]), (right.find("w:t", NS), text[k:])):
+        el.text = part
+        if part != part.strip():
+            el.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
+    parent.insert(list(parent).index(r) + 1, right)
+    parent_map[right] = parent
+    return right
+
+
+def _isolate_range(p_el, start: int, end: int, parent_map: dict):
+    """Split runs so [start, end) of the paragraph's run text is covered by whole runs; returns them or None."""
+    for cut in (start, end):
+        pos = 0
+        for r, t in _text_runs(p_el):
+            if pos < cut < pos + len(t):
+                if _split_run(r, cut - pos, parent_map) is None:
+                    return None
+                break
+            pos += len(t)
+    covered, pos = [], 0
+    for r, t in _text_runs(p_el):
+        if pos >= start and pos + len(t) <= end:
+            covered.append(r)
+        pos += len(t)
+    return covered
+
+
+def _find_phrase(text: str, phrase: str) -> list:
+    """Start offsets of phrase in text; a phrase starting/ending with a letter or digit must match whole words."""
+    hits, i = [], text.find(phrase)
+    while i >= 0:
+        before = text[i - 1] if i > 0 else " "
+        after = text[i + len(phrase)] if i + len(phrase) < len(text) else " "
+        ok_left = not (phrase[0].isascii() and phrase[0].isalnum() and before.isascii() and before.isalnum())
+        ok_right = not (phrase[-1].isascii() and phrase[-1].isalnum() and after.isascii() and after.isalnum())
+        if ok_left and ok_right:
+            hits.append(i)
+        i = text.find(phrase, i + 1)
+    return hits
+
+
+def _read_xml_preserving_namespaces(xml_bytes: bytes):
+    """Parse a Word part so it can be written back with its original prefixes and root declarations.
+
+    ElementTree renames unknown prefixes (ns0:) and drops unused declarations, which breaks mc:Ignorable and
+    makes Word report unreadable content. Register every prefix first; the original root start tag is put back
+    by _write_xml_preserving_namespaces.
+    """
+    text = xml_bytes.decode("utf-8")
+    for prefix, uri in re.findall(r'xmlns:([A-Za-z_][\w.-]*)="([^"]+)"', text):
+        try:
+            ET.register_namespace(prefix, uri)
+        except ValueError:
+            pass
+    root_tag = re.search(r"<(?!\?)[^>]+>", text).group(0)
+    return ET.fromstring(xml_bytes), root_tag
+
+
+def _write_xml_preserving_namespaces(root, original_root_tag: str) -> bytes:
+    out = ET.tostring(root, encoding="unicode")
+    new_tag = re.match(r"<[^>]+>", out).group(0)
+    # ElementTree hoists every used declaration to the root; keep the ones the original root lacked
+    # (prefixes the source declared locally deeper down), then restore the original root tag.
+    known = set(re.findall(r'xmlns:([\w.-]+)=', original_root_tag))
+    extra = [m.group(0) for m in re.finditer(r'xmlns:([\w.-]+)="[^"]*"', new_tag) if m.group(1) not in known]
+    tag = original_root_tag
+    if extra:
+        tag = tag[:-1] + " " + " ".join(extra) + ">"
+    out = tag + out[len(new_tag):]
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n' + out).encode("utf-8")
+
+
+def restyle_docx(docx_path: Path, out_path: Path, spec: dict, dry_run: bool = False) -> dict:
+    """Highlight-only edit of an existing .docx. spec keys (applied in this order):
+
+    clear    : [{"role": "concept"|"key_phrase"|"colored_bold"} or {"color": "156082"}, "to": role]  body text only
+    headings : [{"pattern": regex}]  whole matching paragraphs get the heading role
+    mark     : [{"text": phrase, "role": role, "in": paragraph substring, "all": bool}]
+    Roles: heading, key_phrase, concept, label (black bold), plain (black).
+    """
+    if out_path.resolve() == docx_path.resolve():
+        raise SystemExit("restyle-docx never overwrites its input; pass a different -o path")
+    with zipfile.ZipFile(docx_path, "r") as z:
+        doc_xml = z.read("word/document.xml")
+    root, root_tag = _read_xml_preserving_namespaces(doc_xml)
+    body = root.find("w:body", NS)
+    parent_map = {c: p for p in root.iter() for c in p}
+    paragraphs = list(body.iter(f"{{{NS['w']}}}p"))
+    text_before = ["".join(t for _, t in _text_runs(p)) for p in paragraphs]
+    metrics_before = docx_highlight_metrics(body)
+    roles = {name: dict(fmt) for name, fmt in STYLE.items()}
+    default_to = {"concept": "label", "key_phrase": "plain", "colored_bold": "plain"}
+    bold_added = 0
+    report = {"cleared_runs": 0, "headings_painted": 0, "marked": [], "unmatched": [], "unsplittable": []}
+
+    def paint(r, role):
+        nonlocal bold_added
+        t = "".join(x.text or "" for x in r.findall("w:t", NS))
+        if roles[role]["bold"] and not _run_format(r)["bold"]:
+            bold_added += len(t)
+        _apply_role_format(r, roles[role])
+
+    for rule in spec.get("clear", []):
+        for p in paragraphs:
+            runs = _text_runs(p)
+            if is_heading_paragraph(runs):
+                continue
+            for r, t in runs:
+                fmt = _run_format(r)
+                role = classify_run_role(fmt)
+                hit = (fmt["color"] == rule["color"].upper().lstrip("#")) if "color" in rule else role == rule.get("role")
+                if hit:
+                    paint(r, rule.get("to") or default_to.get(role, "plain"))
+                    report["cleared_runs"] += 1
+
+    for rule in spec.get("headings", []):
+        rx = re.compile(rule["pattern"])
+        for p, txt in zip(paragraphs, text_before):
+            if txt.strip() and rx.search(txt):
+                for r, _ in _text_runs(p):
+                    paint(r, rule.get("role", "heading"))
+                report["headings_painted"] += 1
+
+    for m in spec.get("mark", []):
+        phrase, role = m["text"], m.get("role", "key_phrase")
+        candidates = [(p, txt) for p, txt in zip(paragraphs, text_before) if m.get("in", "") in txt]
+        hits = [(p, i) for p, txt in candidates for i in _find_phrase(txt, phrase)]
+        if not hits:
+            report["unmatched"].append(m)
+            continue
+        chosen = hits if m.get("all") else hits[:1]
+        for p, i in chosen:
+            runs = _isolate_range(p, i, i + len(phrase), parent_map)
+            if not runs:
+                report["unsplittable"].append(m)
+                continue
+            for r in runs:
+                paint(r, role)
+        report["marked"].append({"text": phrase, "role": role, "marked": len(chosen), "occurrences": len(hits)})
+
+    text_after = ["".join(t for _, t in _text_runs(p)) for p in paragraphs]
+    if text_after != text_before:
+        raise SystemExit("restyle-docx internal error: paragraph text changed; nothing written")
+    metrics_after = docx_highlight_metrics(body)
+    if not dry_run:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(docx_path, "r") as zin, zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                if item.filename == "word/document.xml":
+                    data = _write_xml_preserving_namespaces(root, root_tag)
+                zout.writestr(item, data)
+    return {
+        "output_docx": None if dry_run else str(out_path.resolve()),
+        "dry_run": dry_run,
+        "text_unchanged": True,
+        **report,
+        # Bold glyphs are wider: many newly bold characters can push a full sheet onto another page
+        "chars_made_bold": bold_added,
+        "highlight_before": metrics_before,
+        "highlight_after": metrics_after,
     }
 
 
@@ -3358,6 +3803,8 @@ def main():
     p_bld.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Reference .docx for base styles")
     p_bld.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
     p_bld.add_argument("--pages", type=int, default=1)
+    p_bld.add_argument("--style", type=Path, default=None,
+                       help="Colour-scheme overrides (default: style.json next to draft.md, if present)")
 
     # 7. verify
     p_ver = sub.add_parser("verify", help="Verify generated .docx structure, page fit, images, and tables")
@@ -3367,6 +3814,15 @@ def main():
     p_ver.add_argument("--expected-tables", type=int, default=None)
     p_ver.add_argument("--render", action="store_true",
                        help="Also lay the file out in Microsoft Word (macOS) to measure real page fit; opens Word in the background")
+    p_ver.add_argument("--style", type=Path, default=None, help="style.json the sheet was made with")
+
+    # 7b. restyle-docx
+    p_rs = sub.add_parser("restyle-docx", help="Highlight-only edit of a finished .docx (text and layout untouched)")
+    p_rs.add_argument("docx", type=Path, help="Input .docx (never overwritten)")
+    p_rs.add_argument("--spec-json", type=Path, required=True, help="clear / headings / mark rules")
+    p_rs.add_argument("-o", "--out-docx", type=Path, required=True)
+    p_rs.add_argument("--style", type=Path, default=None, help="style.json with role colours")
+    p_rs.add_argument("--dry-run", action="store_true", help="Report only, write nothing")
 
     # 8. render (Word ground-truth page measurement only)
     p_ren = sub.add_parser("render", help="Measure real page count and fill of a .docx in Microsoft Word (macOS)")
@@ -3423,6 +3879,7 @@ def main():
         res = apply_chat_patch(args.draft, spec)
         print(json.dumps(res, indent=2))
     elif args.cmd == "estimate":
+        load_style_profile(args.draft.parent / "style.json")
         res = run_two_stage_estimate(args.draft, args.lang, args.pages)
         print(json.dumps(res, indent=2))
     elif args.cmd == "condense":
@@ -3454,9 +3911,15 @@ def main():
             "post_condense_estimate": est,
         }, indent=2))
     elif args.cmd == "build":
+        load_style_profile(args.style or (args.draft.parent / "style.json"))
         res = compile_draft_to_docx(args.draft, args.out_docx, args.template, args.lang, args.pages)
         print(json.dumps(res, indent=2))
+    elif args.cmd == "restyle-docx":
+        load_style_profile(args.style)
+        res = restyle_docx(args.docx, args.out_docx, json.loads(args.spec_json.read_text(encoding="utf-8")), args.dry_run)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "verify":
+        load_style_profile(args.style)
         res = verify_docx(args.docx, args.pages, args.expected_images, args.expected_tables, render=args.render)
         print(json.dumps(res, indent=2))
         if not res["all_passed"]:

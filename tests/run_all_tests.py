@@ -18,6 +18,8 @@ Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
 - Situation 6: Generic non-sample inputs (overfitting guard); fully self-contained, runs anywhere.
 - Situation 7: $LaTeX$ -> Word equations, pasted LaTeX, typed #/## AI notes, order diagnostics + reorder,
                redundancy, picture-vs-typed checks and screenshot margin trimming; fully self-contained.
+- Situation 8: highlight-only restyle of a finished sheet (restyle-docx), over-highlighting warnings and
+               style.json colour overrides; fully self-contained.
 
 Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
 the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
@@ -462,9 +464,8 @@ def test_situation_4_style_and_bullet_normalization(work_root: Path) -> dict:
     dba_raw_ver = engine.verify_docx(DBA5110_DOCX, expected_pages=1, expected_images=0, expected_tables=0)
     raw_caught_issues = (
         not dba_raw_ver["checks"]["orange_bound_with_italic"]
-        and not dba_raw_ver["checks"]["orange_selective_vs_blue_underline"]
+        and not dba_raw_ver["checks"]["highlighting_selective"]
         and not dba_raw_ver["checks"]["bullet_ratio_within_limit"]
-        and not dba_raw_ver["checks"]["has_underlined_emphasis"]
     )
 
     ext_dir = sit4_dir / "extracted_dba5110"
@@ -772,14 +773,16 @@ def test_situation_6_generic_non_sample_inputs(work_root: Path) -> dict:
     checks["safe_asset_name_resolves"] = parsed is not None and parsed["path"].exists()
     checks["unmatched_reported"] = len(ing["unmatched_mappings"]) == 1
 
-    # Low-blue warning scales with draft length: a short, highlighted excerpt passes, an unhighlighted one is flagged
-    def _low_blue(md: str) -> bool:
+    # Only over-highlighting is flagged: a sparse draft passes, a draft with every phrase highlighted does not
+    def _over(md: str) -> list:
         warns = engine.estimate_markdown_lines(md, sit6)["style_diagnostics"]["style_warnings"]
-        return any("Low Blue Underlined" in w for w in warns)
-    checks["low_blue_not_flagged_short_highlighted"] = not _low_blue(
-        "## Joins\n***Inner Join***: ++combines rows++ ++on matching values++; ++INNER JOIN = JOIN++.\n")
-    checks["low_blue_flagged_unhighlighted"] = _low_blue(
-        "Inner join combines rows.\nEach ON clause specifies the join condition.\nINNER JOIN and JOIN are identical.\n")
+        return [w for w in warns if w.startswith(("Too many key phrases", "Too much concept", "Generic labels"))]
+    checks["sparse_draft_not_flagged"] = not _over(
+        "## Joins\n***Inner Join***: combines rows of ≥2 tables ++on matching values++.\nEach ON clause = join condition.\n")
+    checks["over_highlighted_flagged"] = len(_over(
+        "***Why***: ++combines rows++ ++on matching values++ ++INNER = JOIN++.\n"
+        "***Model***: ++ON clause++ = ++join condition++.\n***Purpose***: ++clearer++ ++queries++.\n"
+        "***Example***: ***Inner Join*** ++keeps matches++; ***Left Join*** ++keeps left rows++.\n")) == 3
 
     failed = [k for k, v in checks.items() if not v]
     print(f"  [Generic Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
@@ -947,6 +950,100 @@ def test_situation_7_formulas_structure_review(work_root: Path) -> dict:
             "checks": {k: bool(v) for k, v in checks.items()}}
 
 
+def test_situation_8_restyle_and_style_profile(work_root: Path) -> dict:
+    """
+    SITUATION 8: highlight-only edit of a finished sheet (restyle-docx) and user colour overrides (style.json).
+    Mirrors a real request: "fewer orange, cancel all blue underline, n.n titles dark blue 156082 bold".
+    Fully self-contained.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 8: Restyle a Finished Sheet & Style Profile")
+    print("=" * 72)
+    sit8 = work_root / "situation8_restyle"
+    sit8.mkdir(parents=True, exist_ok=True)
+    checks = {}
+    W = engine.NS["w"]
+
+    draft = sit8 / "draft.md"
+    lines = ["# 1. Regression", "__1.1 OLS & BLUE__"]
+    for i in range(6):
+        lines.append(f"***WHY {i}***: ++minimum variance++ among ++linear unbiased++ estimators; "
+                     f"Unbiased = ++E(b++|++X)=β++ and ++OLS is BLUE++ case {i}.")
+    lines.append("__1.2 Inference__")
+    lines.append("***Spurious Regression***: two ++unrelated I(1)++ series look related.")
+    draft.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    engine.load_style_profile(None)
+    src = sit8 / "sheet.docx"
+    engine.compile_draft_to_docx(draft, src, engine.DEFAULT_TEMPLATE, lang="en", target_pages=1)
+    before = engine.verify_docx(src)
+    checks["over_highlighting_warned"] = not before["checks"]["highlighting_selective"]
+
+    style = sit8 / "style.json"
+    style.write_text(json.dumps({"heading": {"color": "#156082"}}), encoding="utf-8")
+    engine.load_style_profile(style)
+    spec = {"clear": [{"role": "key_phrase"}, {"role": "concept"}],
+            "headings": [{"pattern": r"^\d+\.\d+\s"}],
+            "mark": [{"text": "Spurious Regression", "role": "concept"},
+                     {"text": "E(b|X)=β", "role": "key_phrase", "in": "case 2"},
+                     {"text": "no such phrase", "role": "concept"}]}
+    out = sit8 / "sheet_restyled.docx"
+    res = engine.restyle_docx(src, out, spec)
+    after = engine.verify_docx(out)
+    root = ET.fromstring(zipfile.ZipFile(out).read("word/document.xml"))
+    paras = [p for p in root.iter(f"{{{W}}}p") if engine._text_runs(p)]
+    texts = ["".join(t for _, t in engine._text_runs(p)) for p in paras]
+    src_root = ET.fromstring(zipfile.ZipFile(src).read("word/document.xml"))
+    src_texts = ["".join(t for _, t in engine._text_runs(p)) for p in src_root.iter(f"{{{W}}}p") if engine._text_runs(p)]
+
+    def fmt_of(text_pred):
+        return [engine._run_format(r) for p in paras for r, t in engine._text_runs(p) if text_pred(t)]
+    checks["text_unchanged"] = texts == src_texts
+    checks["titles_dark_blue_bold"] = all(f["color"] == "156082" and f["bold"]
+                                          for f in fmt_of(lambda t: re.match(r"1\.\d ", t)))
+    checks["generic_orange_cleared_to_black_bold"] = all(f["color"] == "000000" and f["bold"]
+                                                         for f in fmt_of(lambda t: t.startswith("WHY")))
+    case2 = next(p for p, t in zip(paras, texts) if "case 2" in t)
+    marked = [(t, engine._run_format(r)) for r, t in engine._text_runs(case2) if engine._run_format(r)["underline"]]
+    checks["phrase_across_runs_fully_marked"] = "".join(t for t, _ in marked) == "E(b|X)=β"
+    checks["unmatched_reported"] = len(res["unmatched"]) == 1
+    checks["selective_after_restyle"] = after["checks"]["highlighting_selective"] and after["all_passed"]
+    with zipfile.ZipFile(src) as a, zipfile.ZipFile(out) as b:
+        checks["other_parts_untouched"] = all(a.read(n) == b.read(n) for n in a.namelist() if n != "word/document.xml")
+        checks["no_renamed_prefixes"] = not re.search(r"<ns\d+:", b.read("word/document.xml").decode("utf-8"))
+    try:
+        engine.restyle_docx(src, src, spec)
+        checks["never_overwrites_input"] = False
+    except SystemExit:
+        checks["never_overwrites_input"] = True
+
+    # Title colour reused as inline bold in body text is flagged (titles stop standing out)
+    look = sit8 / "title_look.docx"
+    engine.restyle_docx(out, look, {"mark": [{"text": "minimum variance", "role": "heading", "all": True}]})
+    checks["title_colour_in_body_warned"] = any("Title colour" in w for w in engine.verify_docx(look)["highlight"]["warnings"])
+
+    # style.json overrides at build time: ## headers in the user's colour, ++...++ turned off
+    style.write_text(json.dumps({"heading": {"color": "156082"}, "key_phrase": "off"}), encoding="utf-8")
+    engine.load_style_profile(style)
+    built = sit8 / "styled_build.docx"
+    engine.compile_draft_to_docx(draft, built, engine.DEFAULT_TEMPLATE, lang="en", target_pages=1)
+    broot = ET.fromstring(zipfile.ZipFile(built).read("word/document.xml"))
+    checks["build_profile_no_underline"] = not broot.findall(".//w:u", engine.NS)
+    engine.load_style_profile(None)
+    (sit8 / "d2").mkdir(exist_ok=True)
+    (sit8 / "d2" / "draft.md").write_text("## 2.1 Topic\nBody.\n", encoding="utf-8")
+    (sit8 / "d2" / "style.json").write_text(json.dumps({"heading": {"color": "156082"}}), encoding="utf-8")
+    engine.load_style_profile(sit8 / "d2" / "style.json")
+    engine.compile_draft_to_docx(sit8 / "d2" / "draft.md", sit8 / "d2.docx", engine.DEFAULT_TEMPLATE, lang="en")
+    d2 = ET.fromstring(zipfile.ZipFile(sit8 / "d2.docx").read("word/document.xml"))
+    checks["build_profile_heading_colour"] = "156082" in {c.attrib.get(f"{{{W}}}val") for c in d2.iter(f"{{{W}}}color")}
+    engine.load_style_profile(None)
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Restyle Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 8: Restyle a Finished Sheet & Style Profile", "passed": not failed,
+            "checks": {k: bool(v) for k, v in checks.items()}}
+
+
 def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
     print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
     return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
@@ -1000,6 +1097,7 @@ def main():
 
     results.append(test_situation_6_generic_non_sample_inputs(work_root))
     results.append(test_situation_7_formulas_structure_review(work_root))
+    results.append(test_situation_8_restyle_and_style_profile(work_root))
 
     if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
         rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]

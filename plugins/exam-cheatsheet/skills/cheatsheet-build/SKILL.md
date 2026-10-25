@@ -14,6 +14,7 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
    ```bash
    python3 "<skills_root>/exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
    ```
+   - A `style.json` next to `draft.md` (the user's explicit colour overrides) is applied automatically; pass it to `verify --style` too.
    - During `build`, `resolve_draft_layout_lines` automatically resolves shorthand image tags (`#full`, `#right-XX`, `#left-XX`, `#inline`):
      - Merges standalone `#full` diagrams onto preceding short headings, caps `cy <= 876,935 EMU`, and sets `offV = heading_lines * 89535` so diagrams sit cleanly below heading text.
      - Pairs 2 shorthand side floats on the same paragraph side-by-side on the right (`offV = 89535`), aligns consecutive overlapping side floats to the same side (`active_side`) so left+right pinches never happen, and clamps side floats above `<w:tbl>` tables.
@@ -26,9 +27,9 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
    - Without Word, a `page_fit_source` of `line_model_estimate_uncertain` means the result is within the model's ±0.025-page error; tell the user to check in Word or trim a few lines.
 3. **Deliver**:
    - Confirm that `all_passed` is `true` (structural checks). Report any `style_warnings` to the user as suggestions, not failures:
-     - A4 Landscape, 4 columns, 3-color hierarchy (`#000000` / `#215E99` / `#E97132`)
+     - A4 Landscape, 4 columns
      - `orange_bound_with_italic: true` (100% of Orange Bold runs have `<w:i/>`)
-     - `orange_selective_vs_blue_underline: true` (Blue Underlined `++...++` is used generously alongside selective Orange Bold-Italic `***...***`)
+     - `highlighting_selective: true` (no over-highlighting; details in `highlight.warnings`)
      - `bullet_ratio_within_limit: true` (`<= 8%` of body paragraphs are `ListParagraph` bullets)
      - All images within `2,444,750 EMU` column bounds, all tables `3840 dxa` wide, and page estimate `<= target_pages`.
    - Provide a clickable `file://` link to the generated `.docx` in the user's working directory.

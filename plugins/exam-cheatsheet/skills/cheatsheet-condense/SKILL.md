@@ -14,7 +14,7 @@ Never apply aggressive content deletions or Level-2 abbreviations silently unles
 
 ## Style & Layout Rules Enforced During Condensing
 1. **No Bullet Walls (`<= 8%` Bullets)**: Convert `- ` bullet lists into **inline run-on paragraphs** (`1. ... 2. ... 3. ...` or `;`), **flush-left unbulleted lines**, or **compact `TableGrid` tables (`3840 dxa`)**.
-2. **Orange Bold-Italic (`***...***`) Bound with Italics & Selective**: Reserve `***...***` (`#E97132` Bold + Italic) strictly for interesting small definitions/named mini-concepts or compact aspect cues (`***Definition***:`, `***Trade-off***:`). Use `++Blue Underlined++` (`#215E99` single underline) or plain black for sub-items under a cue.
+2. **Selective highlights**: `***...***` (`#E97132` bold + italic) only for named concepts, about one per subsection; generic labels (`Definition:`, `Why:`) are black bold `__...__`. `++...++` for 0–1 exam takeaway per paragraph. When orange is overused, `condense` demotes code literals, step labels and repeated lead terms to black bold.
 3. **Compact Code/SQL**: Pack standalone trivial delimiters (`BEGIN`, `END;`, `END IF;`, `AS $$`, `)`, `);`) onto adjacent code lines.
 4. **No Left+Right Floating Image Pinch**: Keep consecutive side-wrapped images on the **same side** (`#right-35`) and attach `#full` diagrams directly to their heading paragraph.
 
