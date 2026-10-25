@@ -1038,6 +1038,30 @@ def test_situation_8_restyle_and_style_profile(work_root: Path) -> dict:
     checks["build_profile_heading_colour"] = "156082" in {c.attrib.get(f"{{{W}}}val") for c in d2.iter(f"{{{W}}}color")}
     engine.load_style_profile(None)
 
+    # Highlight markers must not change the detected language (mixed CN/EN just above the 8% CJK line)
+    # (9.4% CJK printed; counting the markers too would give 7.8% and flip it to the English preset)
+    mixed = "".join(f"Model {i}: 残差序列相关检验 serial correlation, auxiliary regression, lagged terms in OLS fit.\n"
+                    for i in range(12))
+    marked = re.sub(r"(auxiliary regression|serial correlation|lagged terms)", r"++\1++", mixed)
+    marked = re.sub(r"Model (\d+)", r"***Model \1***", marked)
+    checks["language_ignores_markers"] = engine.detect_language(mixed) == engine.detect_language(marked) == "zh"
+
+    # verify sizes its estimate from the file's real font / line pitch, not from the build preset
+    geom = engine.docx_text_geometry(src)
+    checks["geometry_read_from_built_file"] = geom["sz_half_pt"] == 12 and geom["line_dxa"] == 140
+    big = sit8 / "bigger_font.docx"
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            data = zin.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = data.replace(b'w:val="12"', b'w:val="16"').replace(b'w:line="140"', b'w:line="190"')
+            zout.writestr(item, data)
+    g_big = engine.docx_text_geometry(big)
+    small_pages = engine.verify_docx(src)["metrics"]["estimated_pages"]
+    big_pages = engine.verify_docx(big)["metrics"]["estimated_pages"]
+    checks["geometry_bigger_font_more_pages"] = g_big["sz_half_pt"] == 16 and g_big["line_dxa"] == 190 \
+        and big_pages > small_pages * 1.3
+
     failed = [k for k, v in checks.items() if not v]
     print(f"  [Restyle Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
     return {"situation": "Situation 8: Restyle a Finished Sheet & Style Profile", "passed": not failed,

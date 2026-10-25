@@ -223,11 +223,28 @@ def get_image_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
 
 
+def _printed_text(md_text: str) -> str:
+    """The characters draft.md will actually print: no markers, image tags, comments or table separators.
+
+    Counting markers made the language flip: adding highlights (++, ***) to a mixed CN/EN draft lowered its
+    CJK share from 8.6% to 7.8% and switched the whole estimate to the English preset.
+    """
+    out = []
+    for line in md_text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("<!--") or re.fullmatch(r"\|[\s:|-]*\|", s):
+            continue
+        _, txt = split_md_images_and_text(line)
+        out.append(strip_md_formatting(txt))
+    return "\n".join(out)
+
+
 def detect_language(text: str, explicit_lang: str = "auto") -> str:
     if explicit_lang in ("en", "zh"):
         return explicit_lang
-    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", text))
-    return "zh" if cjk_count > max(30, len(text) * 0.08) else "en"
+    printed = _printed_text(text)
+    cjk_count = len(re.findall(r"[\u4e00-\u9fff]", printed))
+    return "zh" if cjk_count > max(30, len(printed) * 0.08) else "en"
 
 
 def effective_char_len(text: str, lang: str) -> float:
@@ -1584,10 +1601,14 @@ def strip_md_formatting(text: str) -> str:
     return "".join(_token_inner_text(part) for part in TOKEN_RE.split(s) if part)
 
 
-def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto", target_pages: int = 1) -> dict:
-    """Simulate 4-column layout physics (including resolved floating image carry-over wrapping & tables)."""
+def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto", target_pages: int = 1,
+                            preset_override: dict = None) -> dict:
+    """Simulate 4-column layout physics (including resolved floating image carry-over wrapping & tables).
+
+    preset_override: geometry measured from an existing .docx (see preset_from_docx) instead of the build preset.
+    """
     resolved_lang = detect_language(md_text, lang)
-    preset = PRESETS[resolved_lang]
+    preset = preset_override or PRESETS[resolved_lang]
     cpl = preset["chars_per_full_line"]
     line_h_emu = preset["line_dxa"] * 635.0
     lines_per_col = preset["lines_per_col"]
@@ -1825,7 +1846,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     return {
         "language": resolved_lang,
         "preset_name": preset["name"],
-        "font_pt": int(preset["sz_half_pt"]) // 2,
+        "font_pt": int(preset["sz_half_pt"]) / 2.0,
         "line_spacing_pt": preset["line_dxa"] / 20.0,
         "total_lines": round(total_lines, 1),
         "capacity_lines_per_page": round(lines_per_page, 1),
@@ -2726,6 +2747,90 @@ def highlight_warnings(m: dict, style: dict = None) -> list:
     return w
 
 
+def docx_text_geometry(docx_path: Path) -> dict:
+    """Font size, line pitch, page and column geometry a .docx really uses (by share of printed characters).
+
+    verify used to estimate every file with the build presets (6pt/7pt EN or 5pt/6pt CN), chosen by language.
+    A hand-made sheet can differ (e.g. 6pt text on 7pt exact lines in a CN/EN mixed sheet), so read it instead.
+    """
+    with zipfile.ZipFile(docx_path, "r") as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+        styles = ET.fromstring(z.read("word/styles.xml")) if "word/styles.xml" in z.namelist() else None
+    w = f"{{{NS['w']}}}"
+
+    def _val(el, attr="val"):
+        return el.attrib.get(w + attr) if el is not None else None
+    default_sz, default_line = "24", None   # Word's built-in default: 12 pt, single spacing
+    style_sz, style_line = {}, {}
+    if styles is not None:
+        default_sz = _val(styles.find("w:docDefaults/w:rPrDefault/w:rPr/w:sz", NS)) or default_sz
+        sp = styles.find("w:docDefaults/w:pPrDefault/w:pPr/w:spacing", NS)
+        if sp is not None and _val(sp, "lineRule") in ("exact", "atLeast"):
+            default_line = _val(sp, "line")
+        for st in styles.findall("w:style", NS):
+            sid = _val(st, "styleId")
+            style_sz[sid] = _val(st.find("w:rPr/w:sz", NS))
+            sp = st.find("w:pPr/w:spacing", NS)
+            if sp is not None and _val(sp, "lineRule") in ("exact", "atLeast"):
+                style_line[sid] = _val(sp, "line")
+
+    sz_chars, line_chars = {}, {}
+    body = root.find("w:body", NS)
+    for p in body.iter(w + "p"):
+        runs = _text_runs(p)
+        n = sum(len(t) for _, t in runs)
+        if not n:
+            continue
+        pPr = p.find("w:pPr", NS)
+        pstyle = _val(pPr.find("w:pStyle", NS)) if pPr is not None else None
+        sp = pPr.find("w:spacing", NS) if pPr is not None else None
+        line = _val(sp, "line") if sp is not None and _val(sp, "lineRule") in ("exact", "atLeast") else None
+        line = line or style_line.get(pstyle) or default_line
+        if line:
+            line_chars[line] = line_chars.get(line, 0) + n
+        for r, t in runs:
+            rPr = r.find("w:rPr", NS)
+            sz = _val(rPr.find("w:sz", NS)) if rPr is not None else None
+            sz = sz or style_sz.get(pstyle) or default_sz
+            sz_chars[sz] = sz_chars.get(sz, 0) + len(t)
+
+    sz_half_pt = int(max(sz_chars, key=sz_chars.get)) if sz_chars else 24
+    # No exact line pitch anywhere: single spacing is ~1.17 x the font size (same ratio as 6pt on 7pt)
+    line_dxa = int(max(line_chars, key=line_chars.get)) if line_chars else round(sz_half_pt * 10 * 7 / 6)
+    sectPr = body.find("w:sectPr", NS)
+    pg = sectPr.find("w:pgSz", NS) if sectPr is not None else None
+    mar = sectPr.find("w:pgMar", NS) if sectPr is not None else None
+    cols = sectPr.find("w:cols", NS) if sectPr is not None else None
+    page_w = int(_val(pg, "w") or PAGE_W_DXA)
+    page_h = int(_val(pg, "h") or PAGE_H_DXA)
+    top, bottom = int(_val(mar, "top") or MARGIN_DXA), int(_val(mar, "bottom") or MARGIN_DXA)
+    left, right = int(_val(mar, "left") or MARGIN_DXA), int(_val(mar, "right") or MARGIN_DXA)
+    n_cols = int(_val(cols, "num") or 1)
+    space = int(_val(cols, "space") or 0)
+    return {
+        "sz_half_pt": sz_half_pt,
+        "line_dxa": line_dxa,
+        "usable_h_dxa": page_h - top - bottom,
+        "col_w_dxa": (page_w - left - right - space * (n_cols - 1)) / float(max(1, n_cols)),
+    }
+
+
+def preset_from_docx(lang: str, geom: dict) -> dict:
+    """Build preset scaled to a measured geometry: characters per line shrink with a bigger font or a
+    narrower column, lines per column follow the real line pitch."""
+    base = PRESETS[lang]
+    scale = (int(base["sz_half_pt"]) / float(geom["sz_half_pt"])) * (geom["col_w_dxa"] / float(COL_W_DXA))
+    preset = dict(base)
+    preset.update({
+        "name": f"Measured from file ({geom['sz_half_pt'] / 2:g}pt / {geom['line_dxa'] / 20:g}pt line, {lang})",
+        "sz_half_pt": str(geom["sz_half_pt"]),
+        "line_dxa": geom["line_dxa"],
+        "chars_per_full_line": base["chars_per_full_line"] * scale,
+        "lines_per_col": geom["usable_h_dxa"] / float(geom["line_dxa"]),
+    })
+    return preset
+
+
 def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int = None, expected_tables: int = None, render: bool = False) -> dict:
     """Verify a generated .docx cheat sheet against all template and OpenXML integrity constraints."""
     with zipfile.ZipFile(docx_path, "r") as z:
@@ -2823,7 +2928,10 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     # Extract temporary markdown in system temp dir to run physics line-fit model without touching input folder
     tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_verify_"))
     extract_docx_to_draft(docx_path, tmp_dir)
-    est = estimate_markdown_lines((tmp_dir / "draft.md").read_text(encoding="utf-8"), tmp_dir, "auto", expected_pages)
+    draft_md = (tmp_dir / "draft.md").read_text(encoding="utf-8")
+    geometry = docx_text_geometry(docx_path)
+    measured_preset = preset_from_docx(detect_language(draft_md), geometry)
+    est = estimate_markdown_lines(draft_md, tmp_dir, "auto", expected_pages, preset_override=measured_preset)
     shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # Real Word layout beats the line model whenever it is available
@@ -2832,7 +2940,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         page_fit_ok = render_res["fits"]
         page_fit_source = "microsoft_word_render"
         render_res["spare_lines_approx"] = round(
-            (expected_pages - render_res["filled_pages"]) * PRESETS[est["language"]]["lines_per_col"] * COLS_NUM, 1)
+            (expected_pages - render_res["filled_pages"]) * est["capacity_lines_per_page"], 1)
     else:
         # +0.03 page calibration margin: the hand-made reference sheet, which fits one page in Word,
         # itself estimates at ~1.002 pages under this line model.
@@ -2890,6 +2998,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
             "colors_used": sorted(list(colors_used)),
             "estimated_lines": est["total_lines"],
             "estimated_pages": est["estimated_pages"],
+            "layout_measured_from_file": est["preset_name"],
         },
     }
 
