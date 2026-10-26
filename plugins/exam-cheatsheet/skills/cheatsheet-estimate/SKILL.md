@@ -40,4 +40,4 @@ Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`
    - **MANDATORY INTERACTIVE CHECKPOINT** (follow the "Questioning Rules" in `exam-cheatsheet/SKILL.md`; log each question and answer with `log-question --part D`): Ask the user to confirm:
      1. Their **target page count** (`1`, `2`, `3`... A4 pages; minimum unit is 1 A4 page).
      2. Which **Level-2 abbreviations** from `tier2_abbreviation_candidates` they want to approve or exclude.
-     3. Which specific blocks to cut or compact: one question per block of about 20 lines, naming the block and its line cost (no "Which cuts do you want?" catch-all).
+     3. Which specific blocks to cut or compact: one question per block of about 20 lines, naming the block, where it is in the user's notes (`locate`: page, heading, first words) and its line cost (no "Which cuts do you want?" catch-all).

@@ -23,6 +23,8 @@ Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
 - Situation 9: text measured inside pictures, the five picture flags, resize to the readable width, split
                into drawing + typed title/caption, typed-vs-readable-picture check; fully self-contained.
 - Situation 10: question gate (minimum per part, vague/unanswered questions rejected, build refusal); self-contained.
+- Situation 11: questions point to the spot in the user's files (source page/heading/search phrase, picture region
+               boxed in red); self-contained.
 
 Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
 the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
@@ -1267,6 +1269,97 @@ def test_situation_10_question_gate(work_root: Path) -> dict:
     return {"situation": "Situation 10: Question Gate", "passed": not failed, "checks": {k: bool(v) for k, v in checks.items()}}
 
 
+def write_located_docx(path: Path, png_path: Path):
+    """A small Word file as Word saves it: a rendered page break before "Topic B", a picture and a table."""
+    W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' \
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' \
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' \
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+    def para(text, style=""):
+        ppr = '<w:pPr><w:pStyle w:val="%s"/></w:pPr>' % style if style else ""
+        return f'<w:p>{ppr}<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+    body = (para("Topic A", "Heading1") + para("Alpha paragraph about inventory turns and safety stock levels.")
+            + '<w:p><w:r><w:lastRenderedPageBreak/><w:t>Topic B</w:t></w:r></w:p>'.replace("<w:p>", '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>', 1)
+            + para("Beta paragraph explaining the bullwhip effect in long supply chains.")
+            + '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="1800000" cy="1200000"/><a:graphic><a:graphicData>'
+              '<a:blip r:embed="rId9"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+            + '<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>'
+              '<w:tr><w:tc><w:p><w:r><w:t>Term</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Meaning</w:t></w:r></w:p></w:tc></w:tr>'
+              '<w:tr><w:tc><w:p><w:r><w:t>EOQ</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Economic order quantity</w:t></w:r></w:p></w:tc></w:tr>'
+              '</w:tbl>')
+    rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+            'Target="media/image1.png"/></Relationships>')
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", f'<w:document {W}><w:body>{body}<w:sectPr/></w:body></w:document>')
+        z.writestr("word/_rels/document.xml.rels", rels)
+        z.write(png_path, "word/media/image1.png")
+
+
+def test_situation_11_locate(work_root: Path) -> dict:
+    """
+    SITUATION 11: questions point the user to the spot in their own files. extract-docx / ingest-folder write
+    source_map.json; `locate` gives the source page, heading, a Cmd+F phrase, the table row, the picture number or
+    original screenshot name, and a red-boxed copy + close-up of a region inside a picture.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 11: Locate for Questions")
+    print("=" * 72)
+    d = work_root / "situation11_locate"
+    d.mkdir(parents=True, exist_ok=True)
+    checks = {}
+    png = d / "chart.png"
+    write_drawn_png(png, 200, 100, [(150, 70, 190, 90)])
+    write_located_docx(d / "notes.docx", png)
+    work = d / "work"
+    engine.extract_docx_to_draft(d / "notes.docx", work)
+    draft = work / "draft.md"
+
+    beta = engine.locate(draft, text="bullwhip effect")
+    checks["page_from_rendered_break"] = beta["source"] and beta["source"]["page"] == 2 and beta["source"]["pages_known"]
+    checks["heading_and_phrase"] = beta["source"]["heading"] == "Topic B" and \
+        beta["source"]["search_for"] == "Beta paragraph explaining the bullwhip" and "page 2" in beta["say"]
+    alpha = engine.locate(draft, text="safety stock")
+    checks["page_1_before_break"] = alpha["source"]["page"] == 1 and alpha["source"]["heading"] == "Topic A"
+    row = engine.locate(draft, text="Economic order quantity")
+    checks["table_row_one_cell_phrase"] = row["source"]["table"] == 1 and row["source"]["row"] == 2 and \
+        row["source"]["search_for"] == "EOQ"
+    pic = engine.locate(draft, image="assets/image1.png", box=[150, 70, 190, 90])
+    p = pic["picture"]
+    checks["picture_number_and_page"] = p["picture_no"] == 1 and p["page"] == 2 and "Picture 1 of notes.docx" in pic["say"]
+    checks["region_words"] = p["region"].startswith("bottom-right")
+    import image_trim as _it
+    marked = _it.read_png(Path(p["marked_picture"]))
+    zoom = _it.read_png(Path(p["zoom"]))
+    checks["marked_copy_has_red_box"] = marked["rows"][68][160 * 3:160 * 3 + 3] == b"\xe0\x10\x10" and \
+        (marked["width"], marked["height"]) == (200, 100) and zoom["width"] < 200
+    checks["original_untouched"] = _it.read_png(work / "assets" / "image1.png")["rows"][68][160 * 3:160 * 3 + 3] == b"\xff\xff\xff"
+
+    # Loose screenshots: the user knows them by their own file names
+    loose = d / "loose"
+    loose.mkdir()
+    write_drawn_png(loose / "Screenshot 2026-10-22 at 10.15 (1).png", 80, 40, [(5, 5, 30, 20)])
+    (d / "text.md").write_text("# Forecasting\nMoving averages smooth noise.\n", encoding="utf-8")
+    work2 = d / "work2"
+    engine.ingest_folder_to_draft(d / "text.md", loose, work2)
+    with open(work2 / "draft.md", "a", encoding="utf-8") as f:
+        f.write("![](assets/Screenshot_2026-10-22_at_10.15_1.png#right-38)\n")
+    shot = engine.locate(work2 / "draft.md", image="assets/Screenshot_2026-10-22_at_10.15_1.png")
+    checks["original_screenshot_name"] = shot["picture"]["original"] == "Screenshot 2026-10-22 at 10.15 (1).png" and \
+        "Screenshot 2026-10-22 at 10.15 (1).png" in shot["say"]
+    txt = engine.locate(work2 / "draft.md", text="Moving averages")
+    checks["text_source_line"] = txt["source"]["line"] == 2 and txt["source"]["heading"] == "Forecasting"
+
+    # log-question warns when a question does not say where to look
+    vague = engine.log_question(work2, part="A", question="Should the two definitions be merged into one?")
+    placed = engine.log_question(work2, part="A", question='In notes.docx page 2 under "Topic B": merge the two definitions?')
+    checks["warns_without_location"] = "warning" in vague and "warning" not in placed
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Locate Checks]   {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 11: Locate for Questions", "passed": not failed, "checks": {k: bool(v) for k, v in checks.items()}}
+
+
 def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
     print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
     return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
@@ -1323,6 +1416,7 @@ def main():
     results.append(test_situation_8_restyle_and_style_profile(work_root))
     results.append(test_situation_9_picture_readability(work_root))
     results.append(test_situation_10_question_gate(work_root))
+    results.append(test_situation_11_locate(work_root))
 
     if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
         rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]

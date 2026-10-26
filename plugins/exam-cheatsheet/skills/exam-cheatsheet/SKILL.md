@@ -33,11 +33,20 @@ The user learns by deciding. A sheet built on your guesses is your sheet, not th
 7. Acting first and asking afterwards ("I removed X, hope that's OK").
 8. Skipping a checkpoint because the result "looked fine", or because a part needs "only" one question.
 9. Building with `--waive-questions` unless the user said, in this conversation, that they do not want to be asked. Quote their exact words.
+10. Asking about something without saying where it is. "Merge the two CLT paragraphs?" or "Is this digit a 3 or an 8?" makes the user hunt through their notes. Draft line numbers and `assets/image7.png` mean nothing to them either.
 
 ### 3. How to ask a question that counts
-- Name the exact object (section title, picture path, term), give **2–4 options**, mark your recommendation, and state what each option costs (lines, printed size).
-- Good: "Picture `assets/reg_output.png` prints its text at 2.8 pt, which is unreadable. (a) type the coefficient table, +1 line; (b) enlarge it to 90% of the column, +6 lines; (c) crop it to the 3 coefficient rows, +2 lines. I recommend (a). Which one?"
-- Bad: "I'll handle the images, OK?" / "Here is batch 1. Looks good?"
+- **Start with where it is, in the user's own files.** Run `locate` for every passage or picture you ask about and put its `say` sentence first: the user's file name, page, heading, the first words to search for (Cmd+F / Ctrl+F), the table row, the picture number or their original screenshot name, and for a spot inside a picture its region in words plus the red-boxed copy and close-up `locate` writes:
+  ```bash
+  python3 "<skill_dir>/scripts/build.py" locate "<work_dir>/draft.md" --text "words from the passage"   # or --line N (from outline / redundancy)
+  python3 "<skill_dir>/scripts/build.py" locate "<work_dir>/draft.md" --image assets/image7.png --box 410,220,520,250
+  ```
+  `--box` is `left,top,right,bottom` in the picture's pixels (look at the picture, or use the boxes from `image-check` / `split-image`). It writes `<work_dir>/_locate/<picture>_<box>_where.png` (whole picture, the spot boxed in red) and `…_zoom.png` (close-up); give both as clickable `file://` links. When two places are involved (a repeat, a move), locate both. If `locate` finds nothing (text typed in chat, or heavily rewritten), quote the exact words and name the section.
+  - Pages come from the page breaks Word saved in the file, so they match what the user last saw. A file Word never laid out has no saved pages; `locate` then says "about N% of the way down" instead.
+- Name the exact object (section title, picture, term), give **2–4 options**, mark your recommendation, and state what each option costs (lines, printed size).
+- Good: "**Where:** picture 4 of `stats_notes.docx`, page 3, under "Regression output", next to "The fitted model is". It prints its text at 2.8 pt, which is unreadable. (a) type the coefficient table, +1 line; (b) enlarge it to 90% of the column, +6 lines; (c) crop it to the 3 coefficient rows, +2 lines. I recommend (a). Which one?"
+- Good (a doubt): "**Where:** picture 4 of `stats_notes.docx` (page 3), the p-value in the bottom-right (about 80% across, 70% down), boxed in red here: file:///…/_locate/image7_410_220_520_250_where.png, close-up: …_zoom.png. Is it 0.031 or 0.081?"
+- Bad: "I'll handle the images, OK?" / "Here is batch 1. Looks good?" / "Is the digit in `assets/image7.png` a 3 or an 8?" (no place)
 - Use your agent's question tool if it has one (e.g. `AskUserQuestion` in Claude Code); otherwise a numbered list in chat. Then **stop and wait**.
 
 ### 4. Log every question and every answer
@@ -48,6 +57,7 @@ python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answe
 ```
 - `--part`: **A** structure (order, repeats, notes to the AI) · **B** rewriting & highlighting batches · **C** flagged pictures · **D** page budget · **E** doubts.
 - `--about` is required for C (the picture path) and E (the picture path or the doubt text), because every flagged picture and every doubt needs its own answered question.
+- `log-question` prints a `warning` when the question gives no location (no quoted words, file, page, heading or picture region). Rewrite the question with the `locate` sentence before you send it.
 
 ### 5. The minimum (computed by the engine, never lowered)
 | Part | What it covers | Minimum answered questions |
@@ -178,6 +188,7 @@ python3 "<skill_dir>/scripts/build.py" extract-docx "<input.docx>" -o "<work_dir
 - Produces `draft.md` + `assets/`. Word heading styles become `#` / `##`; hyperlink and tracked-insertion text is kept.
 - Every image keeps its anchor paragraph, wrap mode and multi-image grouping, rescaled from the source column width to the 6.8 cm cheat-sheet column. An image that filled the rough doc's width fills one column.
 - Word equations come back as `$LaTeX$` and rebuild as equations.
+- Also writes `source_map.json`: for every draft line and picture, its page (as Word last saved it), heading, paragraph and table row in `rough.docx`. `locate` reads it so your questions can point the user to the spot (`ingest-folder` records the original screenshot names the same way).
 - **The user's notes to you.** A paragraph the user *typed* as `# …` or `## …` in Word (not a Word Heading style) is a note to the AI, e.g. `## check this formula, the slide had a typo`. It becomes `<!-- ai-note (section): … -->` (`#` = the whole section) or `<!-- ai-note (subsection): … -->` (`##` = the current sub-topic), is listed in the output under `ai_notes`, and never prints. In Markdown input the user writes `<!-- ai-note: … -->` instead, because `#` is a heading there.
 
 #### Situation 2: Text notes + a folder of loose images
@@ -340,7 +351,7 @@ Each swap gets a `decision`:
 - `keep_picture`: the picture is readable and costs fewer lines.
 - `ask_user`: the picture is unreadable now and making it readable costs fewer lines than typing. Give the user both numbers.
 
-Show the user each transcription next to the picture (Part C question, `--about <picture>`) and ask about every `uncertain` entry (Part E question, `--about <picture>`). Then add `"confirmed": true` to the swaps the user checked (or `"force": true` for one they want typed even if it costs lines) and run again with `--apply`. Swaps with unconfirmed doubts are never applied. The image file stays in `assets/`, and a `<!-- transcribed-from: … -->` line marks the spot.
+Show the user each transcription next to the picture (Part C question, `--about <picture>`) and ask about every `uncertain` entry (Part E question, `--about <picture>`), each with `locate --image <picture> --box <the unclear spot>` so the user sees exactly which character you mean. Then add `"confirmed": true` to the swaps the user checked (or `"force": true` for one they want typed even if it costs lines) and run again with `--apply`. Swaps with unconfirmed doubts are never applied. The image file stays in `assets/`, and a `<!-- transcribed-from: … -->` line marks the spot.
 
 **2b. Drawing with a title/caption (`2_separable_text`) → split it.** Text **outside** the drawing (title, caption, notes, source) becomes typed text. Text **inside** the plot (axis labels, tick values, data labels, labels on arrows) stays in the picture, because its position carries meaning. Use the boxes from `separable_text`, or your own boxes in picture pixels (`[left, top, right, bottom]`) after looking:
 ```bash
@@ -380,7 +391,7 @@ python3 "<skill_dir>/scripts/build.py" estimate "<work_dir>/draft.md" --pages <t
 Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, too much orange, generic labels in orange, title colour in body text, unwrapped LaTeX) before going on. There is no warning for too little highlighting. `math` shows formula count, `tall_formulas` and `lines_saved_if_compacted`.
 
 #### MANDATORY INTERACTIVE CHECKPOINT: stop and ask before condensing or building
-`estimate` prints `question_minimum`; Part D needs 1 (page count) + 1 per 8 abbreviation candidates + 1 per 20 lines over budget (+1 if under 85%). Ask one question per cut block (about 20 lines each), naming the block and its line cost. STOP after `estimate` and ask:
+`estimate` prints `question_minimum`; Part D needs 1 (page count) + 1 per 8 abbreviation candidates + 1 per 20 lines over budget (+1 if under 85%). Ask one question per cut block (about 20 lines each), naming the block, where it is (`locate`) and its line cost. STOP after `estimate` and ask:
 1. **Target page count.** Show raw length, Pass-1 length and length after candidate abbreviations, with status (`FIT` ≤ 0.988 × target, `TIGHT_FIT` up to 1.000 × target, `OVERFLOW` above). One A4 page is the minimum unit.
 2. **Which abbreviations to approve.** Show `tier2_abbreviation_candidates`. Candidates marked `"source": "defined_in_draft"` come from the user's own `Full Term (ABBR)` definitions. `"default_list"` ones come from a small built-in list.
 3. **What to trim or compact** when the result is `TIGHT_FIT` / `OVERFLOW`: name specific low-yield blocks, tables or images.

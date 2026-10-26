@@ -107,6 +107,7 @@ Put image tags at the start of the paragraph they belong to.
 | `split-image draft.md --spec-json sp.json [--apply]` | Drawing pieces stay pictures, title/caption pieces become typed | `assets/<name>__partN.png`, `draft.pre-split.md` |
 | `log-question <work_dir> --part A-E --question "…" [--about x]` / `--id qN --answer "…"` | Records a question and the user's reply | `questions.json` |
 | `question-gate draft.md` | Answered vs. minimum per part; `build` runs it and refuses (exit 2) when short | — |
+| `locate draft.md --text "…" \| --line N \| --image a.png [--box l,t,r,b]` | Where it is in the user's own file (page, heading, Cmd+F phrase, table row, picture number / original screenshot name, region); put its `say` first in every question | `_locate/<pic>_<box>_where.png` + `_zoom.png` |
 
 | Readable floor | English 4.5 pt · Chinese 5 pt (sheet body 6 / 5 pt) |
 | :--- | :--- |

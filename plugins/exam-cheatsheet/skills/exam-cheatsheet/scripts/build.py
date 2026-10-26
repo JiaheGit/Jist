@@ -560,11 +560,56 @@ def extract_docx_to_draft(docx_path: Path, output_dir: Path) -> dict:
     table_count = 0
     image_count = len(media_files)
 
+    # Where each draft line came from in the Word file, so questions can point the user to it (`locate`).
+    # Page numbers come from the page breaks Word saved with the file (w:lastRenderedPageBreak), so they
+    # match what the user saw when they last saved it; a file never laid out by Word only has manual breaks.
+    has_rendered_breaks = any(True for _ in body.iter(f"{{{NS['w']}}}lastRenderedPageBreak"))
+    page = 1
+    heading = ""
+    para_no = 0
+    picture_no = 0
+    map_entries, map_images = [], {}
+
+    def _page_breaks(el) -> int:
+        n = sum(1 for _ in el.iter(f"{{{NS['w']}}}lastRenderedPageBreak"))
+        if not has_rendered_breaks:
+            n += sum(1 for br in el.iter(f"{{{NS['w']}}}br") if br.attrib.get(f"{{{NS['w']}}}type") == "page")
+        return n
+
+    def _record(md_text: str, el, **extra):
+        nonlocal heading, picture_no
+        first_line = sum(l.count("\n") + 1 for l in lines_out) + 1
+        if md_text.lstrip().startswith("#"):
+            heading = strip_md_formatting(md_text.strip().lstrip("#").strip())
+        if el.tag == f"{{{NS['w']}}}tr":
+            # Word's search does not run across cells, so search for one cell's text
+            cells = [re.sub(r"\s+", " ", "".join(t.text or "" for t in tc.iter(f"{{{NS['w']}}}t"))).strip()
+                     for tc in el.findall("w:tc", NS)]
+            plain = " | ".join(cells)
+            search_for = _search_phrase(next((c for c in cells if c), ""))
+        else:
+            plain = re.sub(r"\s+", " ", "".join(t.text or "" for t in el.iter(f"{{{NS['w']}}}t"))).strip()
+            search_for = _search_phrase(plain)
+        entry = {"draft_line": first_line, "paragraph": para_no,
+                 "page": page if (has_rendered_breaks or page > 1) else None, "heading": heading, "text": plain[:300],
+                 "search_for": search_for}
+        entry.update(extra)
+        map_entries.append(entry)
+        for name in re.findall(r"assets/([^)#\s]+)", md_text):
+            if f"assets/{name}" not in map_images:
+                picture_no += 1
+                map_images[f"assets/{name}"] = {"picture_no": picture_no, "draft_line": first_line,
+                                                "paragraph": para_no, "page": entry["page"], "heading": heading,
+                                                "text_near": plain[:120]}
+
     for child in body:
         tag = child.tag.split("}")[-1]
         if tag == "p":
+            para_no += 1
             md_line = extract_paragraph_md_and_images(child, rid_map, "assets", source_col_w_emu)
+            _record(md_line, child)
             lines_out.append(md_line)
+            page += _page_breaks(child)
         elif tag == "tbl":
             table_count += 1
             cols = [
@@ -583,12 +628,18 @@ def extract_docx_to_draft(docx_path: Path, output_dir: Path) -> dict:
                             p_parts.append(p_md.strip())
                     cell_str = "<br>".join(p_parts).replace("|", "\\|")
                     cells_md.append(cell_str)
-                lines_out.append("| " + " | ".join(cells_md) + " |")
+                row_md = "| " + " | ".join(cells_md) + " |"
+                _record(row_md, row, table=table_count, row=r_idx + 1)
+                lines_out.append(row_md)
                 if r_idx == 0:
                     lines_out.append("| " + " | ".join(["---"] * len(cells_md)) + " |")
+            page += _page_breaks(child)
 
     draft_path = output_dir / "draft.md"
     draft_path.write_text("\n".join(lines_out) + "\n", encoding="utf-8")
+    write_source_map(output_dir, {"kind": "docx", "source": str(Path(docx_path).resolve()),
+                                  "pages_known": has_rendered_breaks, "paragraphs": para_no,
+                                  "entries": map_entries, "images": map_images})
     return {
         "draft_path": str(draft_path),
         "assets_dir": str(assets_dir),
@@ -761,6 +812,12 @@ def ingest_folder_to_draft(text_md_path: Path, images_dir: Path, output_dir: Pat
 
     draft_path = output_dir / "draft.md"
     draft_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # The user knows their screenshots by the original file names, not the safe asset names
+    write_source_map(output_dir, {"kind": "text", "source": str(Path(text_md_path).resolve()),
+                                  "images_dir": str(Path(images_dir).resolve()),
+                                  "images": {f"assets/{safe}": {"original": orig,
+                                                                "original_path": str((Path(images_dir) / orig).resolve())}
+                                             for orig, safe in name_map.items()}})
     return {
         "draft_path": str(draft_path),
         "assets_dir": str(assets_dir),
@@ -4333,6 +4390,9 @@ def log_question(work_dir: Path, part: str = None, question: str = None, about: 
              "asked_at": now, "answer": None}
         log["questions"].append(q)
     path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
+    if not qid and not _LOCATION_HINT_RE.search(question or ""):
+        return {"logged": q, "warning": "the question does not tell the user where to look; run `locate` and put its "
+                                        "`say` sentence (file, page, heading, quoted words, picture region) in the question"}
     return {"logged": q}
 
 
@@ -4401,6 +4461,217 @@ def waive_questions(work_dir: Path, user_quote: str) -> dict:
     log["waiver"] = {"user_quote": user_quote, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
     path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
     return log["waiver"]
+
+
+# ============================================================================
+# LOCATE (point the user to the spot a question is about, in their own files)
+# ============================================================================
+
+SOURCE_MAP_FILE = "source_map.json"
+LOCATE_DIR = "_locate"
+_LOCATION_HINT_RE = re.compile(r"[\"“”'‘’`「」『』]|\bp(age|\.)\s*~?\d|第\s*\d+\s*页|\.(png|jpe?g|docx|md|txt)\b|\bunder\b|\bline\s*\d"
+                               r"|(left|right|top|bottom|middle|centre|center)\b|[左右上下]", re.IGNORECASE)
+
+
+def write_source_map(work_dir: Path, source_map: dict):
+    (Path(work_dir) / SOURCE_MAP_FILE).write_text(json.dumps(source_map, indent=1, ensure_ascii=False), encoding="utf-8")
+
+
+def _search_phrase(text: str, words: int = 6) -> str:
+    """The first words of a paragraph, as typed, for Cmd+F / Ctrl+F in the user's file."""
+    text = re.sub(r"\s+", " ", text).strip()
+    phrase = " ".join(text.split(" ")[:words])
+    if len(phrase) > 40:  # Chinese or mixed text has few spaces; a long phrase rarely matches exactly
+        cut = phrase[:40]
+        phrase = cut.rsplit(" ", 1)[0] if " " in cut[20:] else cut
+    return phrase
+
+
+def _region_words(box: tuple, w: int, h: int) -> str:
+    """'top-right (about 70% across, 15% down)' for a pixel box [left, top, right, bottom]."""
+    cx, cy = (box[0] + box[2]) / 2.0 / max(1, w), (box[1] + box[3]) / 2.0 / max(1, h)
+    horiz = "left" if cx < 1 / 3 else ("right" if cx > 2 / 3 else "centre")
+    vert = "top" if cy < 1 / 3 else ("bottom" if cy > 2 / 3 else "middle")
+    name = "centre" if (horiz, vert) == ("centre", "middle") else (
+        vert if horiz == "centre" else horiz if vert == "middle" else f"{vert}-{horiz}")
+    return f"{name} (about {round(cx * 100)}% across, {round(cy * 100)}% down)"
+
+
+def _rgb_rows(img: dict) -> list:
+    """Any decoded PNG -> list of RGB rows (alpha composited on white, palette resolved)."""
+    ct, pb = img["color_type"], img["pixel_bytes"]
+    plte = next((body for tag, body in img.get("extra", []) if tag == b"PLTE"), b"")
+    out = []
+    for r in img["rows"]:
+        row = bytearray()
+        for x in range(img["width"]):
+            px = r[x * pb:(x + 1) * pb]
+            if ct == 0:
+                rgb, a = (px[0],) * 3, 255
+            elif ct == 4:
+                rgb, a = (px[0],) * 3, px[1]
+            elif ct == 3:
+                i = px[0] * 3
+                rgb, a = (tuple(plte[i:i + 3]) if i + 3 <= len(plte) else (0, 0, 0)), 255
+            else:
+                rgb, a = tuple(px[:3]), (px[3] if ct == 6 else 255)
+            row += bytes(int(c * a / 255 + 255 * (255 - a) / 255) for c in rgb)
+        out.append(bytes(row))
+    return out
+
+
+def _mark_picture(src: Path, box: tuple, out_dir: Path, stem: str) -> dict:
+    """Write two PNGs for the user: the whole picture with the box drawn in red, and a zoom of the box."""
+    import image_text
+    import image_trim
+    img, tmp_dir = image_text.load_image(src)
+    try:
+        w, h = img["width"], img["height"]
+        l, t, r, b = max(0, box[0]), max(0, box[1]), min(w, box[2]), min(h, box[3])
+        rows = [bytearray(x) for x in _rgb_rows(img)]
+        thick = max(2, round(min(w, h) / 200))
+        for y in range(max(0, t - thick), min(h, b + thick)):
+            for x in range(max(0, l - thick), min(w, r + thick)):
+                if not (l <= x < r and t <= y < b):
+                    rows[y][x * 3:x * 3 + 3] = b"\xe0\x10\x10"
+        marked = {"width": w, "height": h, "depth": 8, "color_type": 2, "pixel_bytes": 3,
+                  "rows": [bytes(x) for x in rows], "extra": []}
+        out_dir.mkdir(parents=True, exist_ok=True)
+        overview, zoom = out_dir / f"{stem}_where.png", out_dir / f"{stem}_zoom.png"
+        image_trim.write_png(overview, marked, (0, 0, w, h))
+        margin = max(20, (r - l) // 2, (b - t) // 2)
+        image_trim.write_png(zoom, marked, (max(0, l - margin), max(0, t - margin), min(w, r + margin), min(h, b + margin)))
+    finally:
+        if tmp_dir:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    return {"region": _region_words((l, t, r, b), w, h), "box": [l, t, r, b], "picture_px": [w, h],
+            "marked_picture": str(overview), "zoom": str(zoom)}
+
+
+def _draft_heading_above(lines: list, idx: int) -> str:
+    for k in range(min(idx, len(lines) - 1), -1, -1):
+        s = lines[k].strip()
+        if s.startswith("#"):
+            return strip_md_formatting(s.lstrip("#").strip())
+    return ""
+
+
+def _best_source_entry(entries: list, target: str):
+    """The source paragraph holding `target`: exact text first, then the largest word overlap (>= 40%)."""
+    norm = lambda s: re.sub(r"\s+", " ", strip_md_formatting(s)).strip().lower()
+    t = norm(target)
+    if not t:
+        return None
+    probe = t[:60]
+    for e in entries:
+        if probe and probe in norm(e.get("text", "")):
+            return e
+    t_tokens = set(re.findall(r"\w+", t))
+    best, best_score = None, 0.0
+    for e in entries:
+        e_tokens = set(re.findall(r"\w+", norm(e.get("text", ""))))
+        if not e_tokens or not t_tokens:
+            continue
+        score = len(t_tokens & e_tokens) / float(len(t_tokens))
+        if score > best_score:
+            best, best_score = e, score
+    return best if best_score >= 0.4 else None
+
+
+def locate(draft_path: Path, line: int = None, text: str = None, image: str = None, box: tuple = None) -> dict:
+    """Say where a draft line, phrase or picture (or a box inside a picture) is in the user's own files.
+    Returns the draft position, the source position (file, page, heading, search phrase), the original picture
+    name, marked/zoomed copies of the picture when a box is given, and `say`: one sentence to put in the question."""
+    draft_path = Path(draft_path)
+    work_dir = draft_path.parent
+    lines = draft_path.read_text(encoding="utf-8").splitlines() if draft_path.exists() else []
+    smap = _load_json(work_dir / SOURCE_MAP_FILE, {})
+    src_name = Path(smap["source"]).name if smap.get("source") else None
+    res = {"draft": {}, "source": None, "picture": None}
+    says = []
+
+    idx = None
+    if line:
+        idx = line - 1
+    elif text:
+        idx = _find_matching_line(lines, text)
+        idx = None if idx < 0 else idx
+    elif image:
+        idx = next((k for k, l in enumerate(lines) if image in l), None)
+    if idx is not None and 0 <= idx < len(lines):
+        res["draft"] = {"line": idx + 1, "section": _draft_heading_above(lines, idx),
+                        "text": strip_md_formatting(lines[idx])[:160]}
+
+    target_text = text or (lines[idx] if idx is not None and 0 <= idx < len(lines) else "")
+    if target_text and not image:
+        if smap.get("kind") == "docx":
+            e = _best_source_entry(smap.get("entries", []), target_text)
+            if e:
+                res["source"] = {"file": src_name, "path": smap["source"], "page": e.get("page"),
+                                 "pages_known": smap.get("pages_known"), "heading": e.get("heading"),
+                                 "paragraph": e.get("paragraph"), "table": e.get("table"), "row": e.get("row"),
+                                 "search_for": e.get("search_for") or _search_phrase(e.get("text", ""))}
+                where = [f"page {'~' if not smap.get('pages_known') else ''}{e['page']}"] if e.get("page") else \
+                    [f"about {round(100 * e.get('paragraph', 0) / max(1, smap.get('paragraphs', 1)))}% of the way down"]
+                if e.get("heading"):
+                    where.append(f"under \"{e['heading']}\"")
+                if e.get("table"):
+                    where.append(f"table {e['table']}, row {e['row']}")
+                says.append(f"In {src_name}, {', '.join(where)}: the text "
+                            f"starting \"{res['source']['search_for']}\" (Cmd+F / Ctrl+F that phrase).")
+        elif smap.get("kind") == "text" and Path(smap.get("source", "")).exists():
+            src_lines = Path(smap["source"]).read_text(encoding="utf-8").splitlines()
+            k = _find_matching_line(src_lines, strip_md_formatting(target_text)[:60])
+            if k >= 0:
+                res["source"] = {"file": src_name, "path": smap["source"], "line": k + 1,
+                                 "heading": _draft_heading_above(src_lines, k),
+                                 "search_for": _search_phrase(strip_md_formatting(src_lines[k]))}
+                heading = f", under \"{res['source']['heading']}\"" if res["source"]["heading"] else ""
+                says.append(f"In {src_name}, line {k + 1}{heading}: \"{res['source']['search_for']}\".")
+        if not res["source"] and res["draft"]:
+            sec = f" under \"{res['draft']['section']}\"" if res["draft"]["section"] else ""
+            says.append(f"In the draft{sec}: \"{_search_phrase(res['draft']['text'])}\".")
+
+    if image:
+        images = smap.get("images") or {}
+        # A piece cut by split-image (assets/<name>__partN.png) is located by the picture it came from
+        info = images.get(image) or images.get(re.sub(r"__part\d+(\.\w+)$", r"\1", image), {})
+        pic = {"asset": image, "asset_path": str(work_dir / image)}
+        if smap.get("kind") == "docx" and info:
+            pic.update({"source_file": src_name, "picture_no": info["picture_no"], "page": info.get("page"),
+                        "heading": info.get("heading"), "text_near": info.get("text_near")})
+            where = [f"Picture {info['picture_no']} of {src_name}"]
+            if info.get("page"):
+                where.append(f"page {'~' if not smap.get('pages_known') else ''}{info['page']}")
+            else:
+                where.append(f"about {round(100 * info.get('paragraph', 0) / max(1, smap.get('paragraphs', 1)))}% "
+                             f"of the way down")
+            if info.get("heading"):
+                where.append(f"under \"{info['heading']}\"")
+            near = f", next to the text \"{_search_phrase(info['text_near'])}\"" if info.get("text_near") else ""
+            says.append(f"{', '.join(where)}{near}.")
+        elif info.get("original"):
+            pic.update({"original": info["original"], "original_path": info["original_path"]})
+            sec = f" (in the sheet under \"{res['draft']['section']}\")" if res["draft"].get("section") else ""
+            says.append(f"Your file \"{info['original']}\"{sec}.")
+        else:
+            sec = f" under \"{res['draft']['section']}\"" if res["draft"].get("section") else ""
+            says.append(f"Picture {image}{sec}.")
+        if box:
+            stem = re.sub(r"\W+", "_", Path(image).stem) + "_" + "_".join(str(v) for v in box)
+            try:
+                pic.update(_mark_picture(work_dir / image, tuple(box), work_dir / LOCATE_DIR, stem))
+                says.append(f"The part I mean is the {pic['region']}, boxed in red in {pic['marked_picture']} "
+                            f"(close-up: {pic['zoom']}).")
+            except Exception as exc:  # unreadable format: still give the words
+                pic["mark_error"] = str(exc)
+                w, h = get_image_dimensions(work_dir / image)
+                pic["region"] = _region_words(tuple(box), w, h)
+                says.append(f"The part I mean is the {pic['region']}.")
+        res["picture"] = pic
+
+    res["say"] = " ".join(says) if says else "No location found; quote the exact words or name the picture file."
+    return res
 
 
 # ============================================================================
@@ -4548,6 +4819,13 @@ def main():
     p_qg = sub.add_parser("question-gate", help="Check that enough specific questions were asked and answered")
     p_qg.add_argument("draft", type=Path)
 
+    p_loc = sub.add_parser("locate", help="Say where a draft line, phrase or picture region is in the user's own files")
+    p_loc.add_argument("draft", type=Path)
+    p_loc.add_argument("--line", type=int, default=None, help="Draft line number (from outline / redundancy / estimate)")
+    p_loc.add_argument("--text", default=None, help="Words from the passage the question is about")
+    p_loc.add_argument("--image", default=None, help="Picture path as in the draft, e.g. assets/image7.png")
+    p_loc.add_argument("--box", default=None, help="Region inside the picture in pixels: left,top,right,bottom")
+
     args = parser.parse_args()
 
     if args.cmd == "extract-docx":
@@ -4679,6 +4957,10 @@ def main():
         print(json.dumps(res, indent=2, ensure_ascii=False))
         if not res["passed"]:
             sys.exit(2)
+    elif args.cmd == "locate":
+        box = [int(v) for v in args.box.split(",")] if args.box else None
+        res = locate(args.draft, line=args.line, text=args.text, image=args.image, box=box)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "render":
         res = render_page_fit(args.docx, args.pages)
         print(json.dumps(res, indent=2))
