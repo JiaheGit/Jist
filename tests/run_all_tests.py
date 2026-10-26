@@ -25,6 +25,8 @@ Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
 - Situation 10: question gate (minimum per part, vague/unanswered questions rejected, build refusal); self-contained.
 - Situation 11: questions point to the spot in the user's files (source page/heading/search phrase, picture region
                boxed in red); self-contained.
+- Situation 12: table column widths with the fewest lines (table-fit), rough-doc widths rescaled, wording hints;
+               self-contained.
 
 Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
 the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
@@ -1360,6 +1362,64 @@ def test_situation_11_locate(work_root: Path) -> dict:
     return {"situation": "Situation 11: Locate for Questions", "passed": not failed, "checks": {k: bool(v) for k, v in checks.items()}}
 
 
+def test_situation_12_table_fit(work_root: Path) -> dict:
+    """
+    SITUATION 12: table column widths. Widths copied from a rough document are rescaled to the column; table-fit
+    finds the widths with the fewest lines, applies them as a table-cols comment without touching any text,
+    and lists rows that a few characters less would make one line shorter (for the user to decide).
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 12: Table Column Widths & Wording Hints")
+    print("=" * 72)
+    d = work_root / "situation12_table_fit"
+    d.mkdir(parents=True, exist_ok=True)
+    checks = {}
+    en = engine.PRESETS["en"]
+    checks["rough_widths_rescaled"] = engine.compute_table_col_widths([["a", "b"]], [6000, 3000]) == [2560, 1280]
+    checks["sheet_widths_kept"] = engine.compute_table_col_widths([["a", "b"]], [1075, 2765]) == [1075, 2765]
+    # Word wrap: a word never splits across lines while it fits; a 2-line paragraph per <br> part is counted
+    cap = engine._cell_capacity(3840, en)
+    checks["wrap_word_by_word"] = engine._wrapped_lines("a " * int(cap // 2), cap, "en") == 1 and \
+        engine._wrapped_lines("word " * int(cap // 4), cap, "en") == 2
+    checks["br_parts_are_paragraphs"] = engine.table_cell_lines("x<br>y<br>z", 1500, en, "en") == 3
+
+    table = ("# Inventory\n<!-- table-cols: 6000,3000 -->\n| Term | Meaning |\n| --- | --- |\n"
+             "| EOQ | Economic order quantity: the order size that minimises holding plus ordering cost per year |\n"
+             "| ROP | Reorder point = demand during lead time + safety stock |\n"
+             "| Safety stock | Extra units held to cover demand and lead time uncertainty |\n")
+    draft = d / "draft.md"
+    draft.write_text(table, encoding="utf-8")
+    before = engine.estimate_markdown_lines(table, d, "en", 1)
+    checks["estimate_reports_saving"] = before["table_fit_savings"] and before["table_fit_savings"][0]["lines_saved"] >= 5
+    rep = engine.table_fit(draft)
+    t = rep["tables"][0]
+    checks["fit_saves_lines"] = t["lines_now"] == 12 and t["lines_best"] == 5 and t["widths_best"][0] < t["widths_best"][1]
+    checks["fit_widths_sum_to_column"] = sum(t["widths_best"]) == engine.TABLE_TOTAL_W_DXA
+    checks["no_word_broken"] = all(engine._wrapped_lines(w, engine._cell_capacity(t["widths_best"][0], en), "en") == 1
+                                   for w in ("Safety", "stock", "EOQ", "ROP"))
+    engine.table_fit(draft, apply=True)
+    after_md = draft.read_text(encoding="utf-8")
+    checks["apply_rewrites_comment_only"] = f"<!-- table-cols: {','.join(map(str, t['widths_best']))} -->" in after_md and \
+        [l for l in after_md.splitlines() if not l.startswith("<!--")] == [l for l in table.splitlines() if not l.startswith("<!--")] \
+        and (d / "draft.pre-table-fit.md").exists()
+    after = engine.estimate_markdown_lines(after_md, d, "en", 1)
+    checks["estimate_drops"] = before["total_lines"] - after["total_lines"] == 7 and not after["table_fit_savings"]
+    # Wording hint: a one-column row a few characters over one line
+    over = ("x" * 5 + " ") * int(cap // 6) + "tail end"
+    hints = engine.table_wording_hints([[over]], [3840], en, "en")
+    checks["wording_hint_few_chars"] = len(hints) == 1 and hints[0]["cut_chars"] <= 15 and hints[0]["lines"] == 2
+    # Build uses the same widths the estimate used
+    out = d / "t.docx"
+    engine.compile_draft_to_docx(draft, out, engine.DEFAULT_TEMPLATE, "en", 1)
+    with zipfile.ZipFile(out) as z:
+        grid = re.findall(r'gridCol w:w="(\d+)"', z.read("word/document.xml").decode("utf-8"))
+    checks["build_uses_fit_widths"] = [int(g) for g in grid] == t["widths_best"]
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Table Checks]    {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 12: Table Column Widths", "passed": not failed, "checks": {k: bool(v) for k, v in checks.items()}}
+
+
 def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
     print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
     return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
@@ -1417,6 +1477,7 @@ def main():
     results.append(test_situation_9_picture_readability(work_root))
     results.append(test_situation_10_question_gate(work_root))
     results.append(test_situation_11_locate(work_root))
+    results.append(test_situation_12_table_fit(work_root))
 
     if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
         rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]

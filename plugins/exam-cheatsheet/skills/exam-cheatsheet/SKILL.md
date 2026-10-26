@@ -154,7 +154,7 @@ When the user says the content is final ("skip content modification", "only high
 ## Modular Sub-Skills
 
 1. **`cheatsheet-estimate`**: ingests inputs, applies lossless Pass-1 tightening + style diagnostics, and outputs a **Two-Stage Page Budget Report** (`FIT`, `TIGHT_FIT`, `OVERFLOW`).
-2. **`cheatsheet-condense`**: runs the interactive co-editing loop over the **6 length levers** (abbreviations, pruning, line packing, image compression, table ↔ inline, under-budget expansion).
+2. **`cheatsheet-condense`**: runs the interactive co-editing loop over the **length levers** (abbreviations, pruning, line packing, image compression, table ↔ inline, table column widths & near-fit cell wording, under-budget expansion).
 3. **`cheatsheet-build`**: compiles `draft.md` + `assets/` into a verified `.docx` in the user's working directory.
 
 ---
@@ -394,7 +394,7 @@ Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, t
 `estimate` prints `question_minimum`; Part D needs 1 (page count) + 1 per 8 abbreviation candidates + 1 per 20 lines over budget (+1 if under 85%). Ask one question per cut block (about 20 lines each), naming the block, where it is (`locate`) and its line cost. STOP after `estimate` and ask:
 1. **Target page count.** Show raw length, Pass-1 length and length after candidate abbreviations, with status (`FIT` ≤ 0.988 × target, `TIGHT_FIT` up to 1.000 × target, `OVERFLOW` above). One A4 page is the minimum unit.
 2. **Which abbreviations to approve.** Show `tier2_abbreviation_candidates`. Candidates marked `"source": "defined_in_draft"` come from the user's own `Full Term (ABBR)` definitions. `"default_list"` ones come from a small built-in list.
-3. **What to trim or compact** when the result is `TIGHT_FIT` / `OVERFLOW`: name specific low-yield blocks, tables or images.
+3. **What to trim or compact** when the result is `TIGHT_FIT` / `OVERFLOW`: name specific low-yield blocks, tables or images. Run `table-fit` first: its width savings cost nothing, so mention them before asking for cuts.
 
 ---
 
@@ -411,7 +411,14 @@ Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, t
 3. **Pack orphan tails.** For each `orphan_tails_sample` entry (a last line holding only a few words), merge or tighten.
 4. **Tune images & formulas.** Turn standalone images into same-side floats (`#right-35`), or pair narrow formula strips. Replace tall formulas by their `compact_latex` where the user agrees.
 5. **Table ↔ inline.** Use compact tables for parallel comparisons; pack tiny 2-row tables inline.
-6. **Under budget** (< 0.85 × target): offer worked-problem steps, formula summaries or larger diagrams.
+6. **Fit table columns, then tighten the cells that are a few characters too long.**
+   ```bash
+   python3 "<skill_dir>/scripts/build.py" table-fit "<work_dir>/draft.md"            # report
+   python3 "<skill_dir>/scripts/build.py" table-fit "<work_dir>/draft.md" --apply    # write the widths
+   ```
+   - **Widths.** A table takes as many lines as its tallest cell in each row, so the width split matters: a short label column (Term, Mode) needs only its longest word, and the text column should get the rest. `table-fit` gives every column room for its longest word, then moves width between columns while the table gets shorter. `lines_now` → `lines_best` per table. Widths never change text, so apply them with a one-line mention ("Table 2 under *Inventory*: columns 2560/1280 → 825/3015 dxa, 12 → 5 lines"). Tables without a `<!-- table-cols -->` comment already get these widths at build; `estimate` lists comment-fixed tables that would gain under `table_fit_savings` (typical after `extract-docx`, whose widths come from the rough document).
+   - **Wording.** `wording_hints` lists rows whose single tallest cell is `cut_chars` characters too long; cutting them saves a line. Propose a concrete shorter wording for each (note style, Phase 1.6 rules: drop an article, use a symbol, shorten an example) and ask the user, one question per cell with `locate --line <line>` first, e.g.: "**Where:** `notes.docx` page 2, *Inventory* table, row 3 ("Safety stock"). It is 6 characters over one line. (a) "Extra units for demand & lead-time uncertainty", saves 1 line; (b) keep it. Which one?" Never change a meaning, number, term or highlight to save a line.
+7. **Under budget** (< 0.85 × target): offer worked-problem steps, formula summaries or larger diagrams.
 
 ---
 

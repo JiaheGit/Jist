@@ -1694,6 +1694,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
     formula_count = 0
     tall_formulas = []
     unwrapped_latex_lines = []
+    table_fit_savings = []
 
     idx = 0
     curr_table_cols = None
@@ -1731,22 +1732,19 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                 idx += 1
 
             if table_rows:
-                num_cols = max(len(r) for r in table_rows)
-                col_widths = compute_table_col_widths(table_rows, curr_table_cols)
-                for r in table_rows:
-                    max_c_lines = 1
-                    for c_i, cell_txt in enumerate(r):
-                        cw = col_widths[min(c_i, len(col_widths) - 1)]
-                        cell_cpl = max(10.0, cpl * (cw / float(COL_W_DXA)) - 2.0)
-                        clean_c = strip_md_formatting(cell_txt.replace("<br>", " "))
-                        c_len = effective_char_len(clean_c, resolved_lang)
-                        cell_math = find_math_spans(cell_txt)
-                        formula_count += len(cell_math)
-                        cell_printed = math.ceil(c_len / cell_cpl)
-                        cell_lines = cell_printed + math_paragraph_extra_lines(cell_txt, cell_printed, preset)
-                        max_c_lines = max(max_c_lines, cell_lines)
-                    total_lines += max_c_lines
-                    curr_section["lines"] += max_c_lines
+                col_widths = compute_table_col_widths(table_rows, curr_table_cols, preset, resolved_lang)
+                formula_count += sum(len(find_math_spans(c)) for r in table_rows for c in r)
+                t_lines = table_lines(table_rows, col_widths, preset, resolved_lang)
+                total_lines += t_lines
+                curr_section["lines"] += t_lines
+                if curr_table_cols:
+                    # Widths fixed by a table-cols comment (e.g. copied from the rough Word file): say what better
+                    # widths would save, so the agent can run table-fit
+                    best = optimize_table_col_widths(table_rows, preset, resolved_lang)
+                    saved = t_lines - table_lines(table_rows, best, preset, resolved_lang)
+                    if saved >= 1:
+                        table_fit_savings.append({"table": total_tables, "section": curr_section["title"],
+                                                  "lines_now": round(t_lines, 1), "lines_saved": round(saved, 1)})
             curr_table_cols = None
             continue
 
@@ -1924,6 +1922,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         "status": fit_status,
         "total_images": total_images,
         "total_tables": total_tables,
+        "table_fit_savings": table_fit_savings,
         "orphan_tail_count": len(orphan_tails),
         "orphan_tails_sample": orphan_tails[:8],
         "math": {
@@ -2303,11 +2302,157 @@ def split_table_row(row_line: str) -> list:
     return [c.strip() for c in re.split(r"(?<!\\)\|", inner)]
 
 
-def compute_table_col_widths(rows: list, explicit_cols: list = None) -> list:
-    """Auto-proportion table column widths to sum to 3840 dxa (or use explicit_cols if provided)."""
+TABLE_CELL_MARGIN_DXA = 216   # left + right cell padding of the template's TableNormal style (108 + 108)
+TABLE_MIN_COL_DXA = 400        # narrowest column: about 4 characters of text after the padding
+# Body text is calibrated as characters / line, which already absorbs the space lost at the end of each wrapped
+# line (half a word on average). Cells are wrapped word by word, so they use the raw width per character.
+CELL_WRAP_GAIN = 1.04
+_WRAP_TOKEN_RE = re.compile(r"[一-鿿　-〿＀-￯]|[^\s一-鿿　-〿＀-￯]+")
+
+
+def _cell_capacity(width_dxa: float, preset: dict) -> float:
+    """Characters (CJK units for zh) that fit on one line of a cell `width_dxa` wide."""
+    return max(1.0, preset["chars_per_full_line"] * CELL_WRAP_GAIN * (width_dxa - TABLE_CELL_MARGIN_DXA) / COL_W_DXA)
+
+
+def _wrapped_lines(text: str, capacity: float, lang: str) -> int:
+    """Lines one paragraph takes when wrapped word by word (CJK characters break anywhere; a word longer
+    than the line is broken, as Word does)."""
+    space = effective_char_len(" ", lang)
+    lines, used = 1, 0.0
+    for tok in _WRAP_TOKEN_RE.findall(text):
+        w = effective_char_len(tok, lang)
+        gap = space if used and not re.match(r"[一-鿿　-〿＀-￯]", tok) else 0.0
+        if used + gap + w <= capacity:
+            used += gap + w
+        elif w <= capacity:
+            lines, used = lines + 1, w
+        else:
+            if used:
+                lines += 1
+            lines += int(w // capacity)
+            used = w - capacity * int(w // capacity)
+            if used == 0:
+                lines -= 1
+                used = capacity
+    return lines
+
+
+def table_cell_lines(cell_md: str, width_dxa: float, preset: dict, lang: str) -> float:
+    """Body lines a table cell needs: each <br> part is its own paragraph; tall formulas add their extra."""
+    cap = _cell_capacity(width_dxa, preset)
+    total = 0.0
+    for part in (cell_md.split("<br>") if cell_md else [""]):
+        clean = strip_md_formatting(part).strip()
+        printed = _wrapped_lines(clean, cap, lang) if clean else 1
+        total += printed + math_paragraph_extra_lines(part, printed, preset)
+    return max(1.0, total)
+
+
+def table_lines(rows: list, widths: list, preset: dict, lang: str) -> float:
+    """Body lines a whole table needs: every row is as tall as its tallest cell."""
+    return sum(max(table_cell_lines(r[i] if i < len(r) else "", widths[i], preset, lang)
+                   for i in range(len(widths))) for r in rows)
+
+
+def _fit_total(widths: list, total: int = TABLE_TOTAL_W_DXA) -> list:
+    """Scale widths to sum exactly to `total`."""
+    s = float(sum(widths)) or 1.0
+    out = [int(round(w * total / s)) for w in widths]
+    out[-1] += total - sum(out)
+    return out
+
+
+def optimize_table_col_widths(rows: list, preset: dict, lang: str, total: int = TABLE_TOTAL_W_DXA) -> list:
+    """Column widths (dxa, summing to `total`) that make the table take the fewest lines.
+
+    Every column first gets room for its longest word, so no word is broken. Then width moves between
+    pairs of columns in steps of 480, 240, 120 and 40 dxa whenever the table gets shorter. Ties go to the
+    layout with fewer wrapped cell lines overall, which leaves more slack against Word's real line breaks."""
+    n = max(len(r) for r in rows)
+    if n == 1:
+        return [total]
+    dxa_per_char = COL_W_DXA / (preset["chars_per_full_line"] * CELL_WRAP_GAIN)
+    mins = []
+    for i in range(n):
+        longest = max((effective_char_len(tok, lang) for r in rows if i < len(r)
+                       for tok in _WRAP_TOKEN_RE.findall(strip_md_formatting(r[i].replace("<br>", " ")))), default=1.0)
+        mins.append(max(TABLE_MIN_COL_DXA, int(math.ceil(longest * dxa_per_char + TABLE_CELL_MARGIN_DXA))))
+    if sum(mins) > total:
+        mins = [max(TABLE_MIN_COL_DXA, int(m * total / sum(mins))) for m in mins]
+
+    def score(w):
+        cells = [[table_cell_lines(r[i] if i < len(r) else "", w[i], preset, lang) for i in range(n)] for r in rows]
+        return (sum(max(c) for c in cells), sum(sum(c) for c in cells))
+
+    def clamp(w):
+        w = [max(m, x) for m, x in zip(mins, w)]
+        over = sum(w) - total
+        while over > 0:  # take the excess from the columns with the most room above their minimum
+            k = max(range(n), key=lambda j: w[j] - mins[j])
+            take = min(over, w[k] - mins[k])
+            if take <= 0:
+                break
+            w[k] -= take
+            over -= take
+        return _fit_total(w, total)
+
+    text_len = [sum(effective_char_len(strip_md_formatting(r[i]), lang) for r in rows if i < len(r)) + 1 for i in range(n)]
+    starts = [compute_table_col_widths(rows), [total // n] * n, [total * t / sum(text_len) for t in text_len]]
+    best_w, best_s = None, None
+    for start in starts:
+        w = clamp([int(x) for x in start])
+        s = score(w)
+        for step in (480, 240, 120, 40):
+            improved = True
+            while improved:
+                improved = False
+                for i in range(n):
+                    for j in range(n):
+                        if i == j or w[j] - step < mins[j]:
+                            continue
+                        cand = list(w)
+                        cand[i] += step
+                        cand[j] -= step
+                        cs = score(cand)
+                        if cs < s:
+                            w, s, improved = cand, cs, True
+        if best_s is None or s < best_s:
+            best_w, best_s = w, s
+    return best_w
+
+
+def table_wording_hints(rows: list, widths: list, preset: dict, lang: str, max_cut: int = 15) -> list:
+    """Rows that would be one line shorter if their single tallest cell lost a few characters.
+    Each hint: row (1 = first row), column, the cell, its lines, characters to cut. For the user to decide."""
+    hints = []
+    for r_i, r in enumerate(rows):
+        cells = [table_cell_lines(r[i] if i < len(r) else "", widths[i], preset, lang) for i in range(len(widths))]
+        h = max(cells)
+        tallest = [i for i, c in enumerate(cells) if c == h]
+        if h <= 1 or len(tallest) != 1:
+            continue
+        i = tallest[0]
+        text = strip_md_formatting(r[i].replace("<br>", " "))
+        for cut in range(1, max_cut + 1):
+            if table_cell_lines(text[:-cut], widths[i], preset, lang) < h:
+                hints.append({"row": r_i + 1, "column": i + 1, "cell": text[:80], "lines": h, "cut_chars": cut,
+                              "saves_lines": 1})
+                break
+    return hints
+
+
+def compute_table_col_widths(rows: list, explicit_cols: list = None, preset: dict = None, lang: str = None) -> list:
+    """Column widths summing to 3840 dxa: explicit_cols (scaled to the column) when given, else the
+    fewest-lines widths when preset/lang are given, else the text-length proportion."""
     num_cols = max(len(r) for r in rows)
     if explicit_cols and len(explicit_cols) == num_cols:
+        # Widths copied from a rough document were set for its own page width; keep the proportions only
+        if abs(sum(explicit_cols) - TABLE_TOTAL_W_DXA) > 0.02 * TABLE_TOTAL_W_DXA:
+            return _fit_total(explicit_cols)
         return explicit_cols
+    if preset is not None and lang:
+        return optimize_table_col_widths(rows, preset, lang)
     max_lens = [1] * num_cols
     for r in rows:
         for i, cell in enumerate(r):
@@ -2322,7 +2467,8 @@ def compute_table_col_widths(rows: list, explicit_cols: list = None) -> list:
     return widths
 
 
-def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_fn, explicit_cols: list = None):
+def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_fn, explicit_cols: list = None,
+                   lang: str = "en"):
     """Build a compact <w:tbl> element with TableGrid styling summing to 3840 dxa."""
     tbl = ET.Element(f"{{{NS['w']}}}tbl")
     tblPr = ET.SubElement(tbl, f"{{{NS['w']}}}tblPr")
@@ -2341,7 +2487,7 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
         f"{{{NS['w']}}}noVBand": "1",
     })
 
-    col_widths = compute_table_col_widths(rows, explicit_cols)
+    col_widths = compute_table_col_widths(rows, explicit_cols, preset, lang)
     tblGrid = ET.SubElement(tbl, f"{{{NS['w']}}}tblGrid")
     for cw in col_widths:
         gc = ET.SubElement(tblGrid, f"{{{NS['w']}}}gridCol")
@@ -2449,7 +2595,8 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
                     table_rows.append(cells)
                 idx += 1
             if table_rows:
-                body.append(build_table_el(table_rows, preset, assets_base, register_image, curr_table_cols))
+                body.append(build_table_el(table_rows, preset, assets_base, register_image, curr_table_cols,
+                                           resolved_lang))
             curr_table_cols = None
             continue
 
@@ -4464,6 +4611,75 @@ def waive_questions(work_dir: Path, user_quote: str) -> dict:
 
 
 # ============================================================================
+# TABLE-FIT (column widths that make each table take the fewest lines)
+# ============================================================================
+
+def table_fit(draft_path: Path, apply: bool = False, only: list = None, lang: str = "auto") -> dict:
+    """For every Markdown table: lines with its current widths, the fewest-lines widths, the lines saved, and
+    wording hints (a row's single tallest cell that is a few characters too long). apply=True writes the
+    better widths as `<!-- table-cols: ... -->` above the tables that get shorter (only = table numbers).
+    Changing widths never changes text, so it is safe to apply; the wording hints are for the user to decide."""
+    draft_path = Path(draft_path)
+    lines = draft_path.read_text(encoding="utf-8").splitlines()
+    resolved_lang = detect_language("\n".join(lines), lang)
+    preset = PRESETS[resolved_lang]
+    tables, i, heading, n = [], 0, "", 0
+    while i < len(lines):
+        s = lines[i].strip()
+        if s.startswith("#"):
+            heading = strip_md_formatting(s.lstrip("#").strip())
+        if s.startswith("|"):
+            start = i
+            rows = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = split_table_row(lines[i])
+                if not all(re.fullmatch(r"-+", c.replace(":", "")) for c in cells if c):
+                    rows.append(cells)
+                i += 1
+            n += 1
+            m = re.match(r"<!--\s*table-cols:\s*([0-9,]+)\s*-->", lines[start - 1].strip()) if start else None
+            explicit = [int(x) for x in m.group(1).split(",") if x.strip().isdigit()] if m else None
+            now_w = compute_table_col_widths(rows, explicit, preset, resolved_lang)
+            best_w = optimize_table_col_widths(rows, preset, resolved_lang)
+            now_l, best_l = table_lines(rows, now_w, preset, resolved_lang), table_lines(rows, best_w, preset, resolved_lang)
+            if best_l >= now_l:
+                best_w, best_l = now_w, now_l
+            tables.append({"table": n, "line": start + 1, "section": heading, "rows": len(rows),
+                           "first_row": " | ".join(strip_md_formatting(c) for c in rows[0])[:80] if rows else "",
+                           "widths_now": now_w, "lines_now": round(now_l, 1), "widths_best": best_w,
+                           "lines_best": round(best_l, 1), "lines_saved": round(now_l - best_l, 1),
+                           "fixed_by_comment": bool(explicit),
+                           "wording_hints": table_wording_hints(rows, best_w, preset, resolved_lang),
+                           "_comment_line": start - 1 if m else None, "_start": start})
+            continue
+        i += 1
+
+    applied = []
+    if apply:
+        backup = draft_path.with_name(draft_path.stem + ".pre-table-fit" + draft_path.suffix)
+        shutil.copy2(draft_path, backup)
+        # From the bottom up, so earlier line numbers stay valid while comments are inserted
+        for t in sorted(tables, key=lambda x: -x["_start"]):
+            if (only and t["table"] not in only) or t["lines_saved"] <= 0:
+                continue
+            comment = f"<!-- table-cols: {','.join(str(w) for w in t['widths_best'])} -->"
+            if t["_comment_line"] is not None:
+                lines[t["_comment_line"]] = comment
+            elif t["fixed_by_comment"] is False:
+                lines.insert(t["_start"], comment)
+            applied.append(t["table"])
+        draft_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    for t in tables:
+        t.pop("_comment_line", None)
+        t.pop("_start", None)
+    hints = sum(len(t["wording_hints"]) for t in tables)
+    return {"language": resolved_lang, "tables": tables,
+            "lines_saved_by_widths": round(sum(t["lines_saved"] for t in tables), 1),
+            "lines_saved_by_wording_hints": hints, "applied_to_tables": sorted(applied) if apply else None,
+            "backup": str(backup) if apply else None}
+
+
+# ============================================================================
 # LOCATE (point the user to the spot a question is about, in their own files)
 # ============================================================================
 
@@ -4780,6 +4996,12 @@ def main():
     p_tc.add_argument("--pages", type=int, default=1)
     p_tc.add_argument("--floor-pt", type=float, default=None)
 
+    p_tf = sub.add_parser("table-fit", help="Column widths that make each table take the fewest lines (+ wording hints)")
+    p_tf.add_argument("draft", type=Path)
+    p_tf.add_argument("--apply", action="store_true", help="Write the better widths as table-cols comments (backup kept)")
+    p_tf.add_argument("--only", type=int, nargs="+", default=None, help="Table numbers to apply to")
+    p_tf.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+
     p_tr = sub.add_parser("trim-images", help="Crop blank margins off screenshots in draft.md (report first, --apply to write)")
     p_tr.add_argument("draft", type=Path)
     p_tr.add_argument("--only", nargs="*", default=None, help="Only images whose path contains one of these strings")
@@ -4929,6 +5151,8 @@ def main():
         res = transcribe_check(args.draft, swaps, args.lang, args.pages, args.apply, args.floor_pt)
         record_requirements(args.draft.parent, {"doubts": [f"{r['image']}: {u}" for r in res["swaps"] for u in r.get("uncertain", [])]})
         print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "table-fit":
+        print(json.dumps(table_fit(args.draft, args.apply, args.only, args.lang), indent=2, ensure_ascii=False))
     elif args.cmd == "trim-images":
         print(json.dumps(trim_images(args.draft, args.only, args.tolerance, args.pad, args.min_saving, args.apply,
                                      args.lang, args.pages), indent=2, ensure_ascii=False))
