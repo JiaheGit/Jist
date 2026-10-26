@@ -20,6 +20,9 @@ Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
                redundancy, picture-vs-typed checks and screenshot margin trimming; fully self-contained.
 - Situation 8: highlight-only restyle of a finished sheet (restyle-docx), over-highlighting warnings and
                style.json colour overrides; fully self-contained.
+- Situation 9: text measured inside pictures, the five picture flags, resize to the readable width, split
+               into drawing + typed title/caption, typed-vs-readable-picture check; fully self-contained.
+- Situation 10: question gate (minimum per part, vague/unanswered questions rejected, build refusal); self-contained.
 
 Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
 the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
@@ -1068,6 +1071,202 @@ def test_situation_8_restyle_and_style_profile(work_root: Path) -> dict:
             "checks": {k: bool(v) for k, v in checks.items()}}
 
 
+def write_drawn_png(path: Path, width: int, height: int, rects: list):
+    """White RGB PNG with black filled rectangles (x0, y0, x1, y1): glyph-like blocks, lines and bars, so the
+    picture tests need no font library."""
+    rows = [bytearray(b"\xff" * (width * 3)) for _ in range(height)]
+    for x0, y0, x1, y1 in rects:
+        for y in range(max(0, y0), min(height, y1)):
+            rows[y][max(0, x0) * 3:min(width, x1) * 3] = b"\x00" * (3 * (min(width, x1) - max(0, x0)))
+    raw = b"".join(b"\x00" + bytes(r) for r in rows)
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                     + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+def glyph_line(x: int, y: int, h: int, words: int, letters: int = 5) -> list:
+    """Rectangles that look like one line of text: outlined letter boxes h px tall, 1 px apart, words 0.4h apart."""
+    rects, w, stroke = [], max(3, int(0.6 * h)), max(1, h // 8)
+    for _ in range(words):
+        for _ in range(letters):
+            rects += [(x, y, x + w, y + stroke), (x, y + h - stroke, x + w, y + h),
+                      (x, y, x + stroke, y + h), (x + w - stroke, y, x + w, y + h)]
+            x += w + 2
+        x += int(0.4 * h)
+    return rects
+
+
+def test_situation_9_picture_readability(work_root: Path) -> dict:
+    """
+    SITUATION 9: text inside pictures is measured, pictures are flagged by the five criteria, resized to the
+    narrowest readable width, split into a drawing + typed title/caption, and a formula picture is compared with
+    its typed version at a readable size. Fully self-contained (pictures are drawn, no font library).
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 9: Picture Readability, Resize & Split")
+    print("=" * 72)
+    import image_text
+    d = work_root / "situation9_pictures"
+    (d / "assets").mkdir(parents=True, exist_ok=True)
+    checks = {}
+
+    # A text-only picture: 3 lines of 12 px text on 400 px (readable only at ~78% of a column)
+    write_drawn_png(d / "assets" / "notes.png", 400, 100, sum((glyph_line(10, 10 + i * 28, 12, 6) for i in range(3)), []))
+    a = image_text.analyze(d / "assets" / "notes.png")
+    checks["measures_text_height"] = a["kind_guess"] == "text_only" and abs(a["basis_text_px"] - 12) <= 1
+    checks["agent_override_wins"] = image_text.analyze(d / "assets" / "notes.png", text_px=20)["basis_text_px"] == 20
+
+    # Large text on a full-width picture (criterion 5) and a chart with a title and a caption (criterion 2)
+    write_drawn_png(d / "assets" / "big.png", 160, 90, glyph_line(10, 10, 20, 1, 4) + glyph_line(10, 50, 20, 1, 4))
+    chart = [(40, 60, 42, 260), (40, 258, 580, 260)]                     # axes
+    chart += [(60 + 50 * i, 258 - 15 * i, 90 + 50 * i, 258) for i in range(10)]  # bars
+    for i in range(10):
+        chart += glyph_line(62 + 50 * i, 266, 10, 1, 2)                    # tick labels, far apart
+    chart += glyph_line(150, 10, 16, 3)                                    # title, set off by space
+    chart += glyph_line(40, 312, 11, 6)                                    # caption, set off by space
+    write_drawn_png(d / "assets" / "chart.png", 600, 340, chart)
+    ca = image_text.analyze(d / "assets" / "chart.png")
+    where = [b["where"] for b in ca["separable_text"]]
+    checks["finds_title_and_caption"] = where == ["top", "bottom", "graphic"]
+    graphic_box = ca["separable_text"][-1]["box"] if ca["separable_text"] else [0, 0, 0, 0]
+    checks["tick_labels_stay_with_chart"] = graphic_box[3] > 276
+
+    draft = d / "draft.md"
+    draft.write_text("# Testing\n***Test***: reject when p is small. ![](assets/notes.png#right-30)\n"
+                     "# Shapes\n![](assets/big.png#full) Big labels: " + "this paragraph wraps beside a smaller picture. " * 8 + "\n"
+                     "# Demand\n![](assets/chart.png#full) ***Demand***: falls with price.\n", encoding="utf-8")
+    ic = engine.image_check(draft)
+    by = {e["image"]: e for e in ic["images"]}
+    n, b, c = by["assets/notes.png"], by["assets/big.png"], by["assets/chart.png"]
+    expected_pt = (12 / image_text.INK_HEIGHT_PER_EM) * (engine.COL_W_EMU * 0.30 / engine.EMU_PER_PT) / 400
+    checks["printed_size_formula"] = abs(n["printed_text_pt"] - expected_pt) < 0.05
+    checks["flag_mostly_text_and_unreadable"] = "1_mostly_text" in n["flags"] and "3_unreadable" in n["flags"]
+    checks["flag_bigger_than_needed"] = "5_bigger_than_needed" in b["flags"] and b["lines_change_if_resized"] <= -1
+    checks["flag_separable_text"] = "2_separable_text" in c["flags"]
+    checks["flagged_list"] = set(ic["flagged_images"]) == {"assets/notes.png", "assets/big.png", "assets/chart.png"}
+
+    engine.image_check(draft, apply=True, only=["notes.png", "big.png"])
+    after = {e["image"]: e for e in engine.image_check(draft)["images"]}
+    floor = engine.READABLE_FLOOR_PT["en"]
+    checks["resize_reaches_floor"] = (floor <= after["assets/notes.png"]["printed_text_pt"] <= floor * 1.15
+                                      and floor <= after["assets/big.png"]["printed_text_pt"] <= floor * 1.15)
+    checks["resize_backup_kept"] = (d / "draft.pre-image-check.md").exists()
+
+    # Split: title before the drawing, caption after it, the drawing as a new picture file
+    boxes = {b["where"]: b["box"] for b in ca["separable_text"]}
+    spec = [{"image": "assets/chart.png", "pieces": [{"box": boxes["top"], "text": "***Demand vs Price***"},
+                                                     {"box": boxes["graphic"], "size": "same"},
+                                                     {"box": boxes["bottom"], "text": "Fig 1: demand falls."}]}]
+    sp = engine.split_image(draft, spec, apply=True)
+    md = draft.read_text(encoding="utf-8").splitlines()
+    i_title = next(i for i, l in enumerate(md) if "Demand vs Price" in l)
+    i_pic = next(i for i, l in enumerate(md) if "chart__part2.png" in l)
+    i_cap = next(i for i, l in enumerate(md) if "Fig 1" in l)
+    checks["split_order_title_pic_caption"] = i_title < i_pic < i_cap
+    checks["split_files_and_marker"] = ((d / "assets" / "chart__part2.png").exists() and (d / "assets" / "chart.png").exists()
+                                        and any("split-from: assets/chart.png" in l for l in md) and sp["applied"])
+    blocked = engine.split_image(draft, [{"image": "assets/big.png", "pieces": [{"box": [0, 0, 160, 40], "text": "WORD"}],
+                                          "uncertain": ["first letter W or V"]}], apply=True)
+    checks["split_uncertain_blocked"] = blocked["splits"][0]["blocked_until_user_confirms"] and not blocked["applied"]
+
+    # Typed vs picture: an unreadable formula picture is compared with the picture at a readable size
+    write_drawn_png(d / "assets" / "f.png", 500, 60, glyph_line(10, 20, 14, 4))
+    d2 = d / "t"
+    (d2 / "assets").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(d / "assets" / "f.png", d2 / "assets" / "f.png")
+    (d2 / "draft.md").write_text("# F\n![](assets/f.png#right-20) ***z***: standard score.\n", encoding="utf-8")
+    tc = engine.transcribe_check(d2 / "draft.md", [{"image": "assets/f.png", "text": "$z = (x-\\mu)/\\sigma$",
+                                                    "uncertain": ["sigma or s"]}], apply=True)
+    sw = tc["swaps"][0]
+    checks["transcribe_compares_readable_picture"] = sw["picture_text_pt_now"] < floor and sw["decision"] in ("use_text", "ask_user") \
+        and ("lines_with_readable_picture" in sw or "cannot be readable" in sw["reason"])
+    checks["transcribe_uncertain_not_applied"] = sw["needs_user_check"] and not tc["applied"]
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Picture Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 9: Picture Readability, Resize & Split", "passed": not failed,
+            "checks": {k: bool(v) for k, v in checks.items()}}
+
+
+def test_situation_10_question_gate(work_root: Path) -> dict:
+    """
+    SITUATION 10: the question minimum (agreed formula and worked example: 10 sections, 6 flagged pictures,
+    15 abbreviation candidates, 125 lines over, 3 structure findings, 2 doubts -> 24), rejection of vague or
+    unanswered questions, per-picture and per-doubt coverage, and build refusing / waived via the CLI.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 10: Question Gate")
+    print("=" * 72)
+    d = work_root / "situation10_gate"
+    d.mkdir(parents=True, exist_ok=True)
+    checks = {}
+    draft = d / "draft.md"
+    draft.write_text("".join(f"# Lecture {i}\nText {i}.\n" for i in range(1, 11)), encoding="utf-8")
+    imgs = [f"assets/p{i}.png" for i in range(6)]
+    engine.record_requirements(d, {"structure_checked": True, "estimated": True, "image_check_done": True,
+                                   "structure_checks_with_findings": ["order", "repeats", "notes_to_ai"],
+                                   "flagged_images": imgs, "abbreviation_candidates": 15, "overflow_lines": 125,
+                                   "doubts": ["assets/p0.png: sigma or delta", "assets/p3.png: 0.031 or 0.081"]})
+    req = engine.question_requirements(d, draft)
+    checks["worked_example_24"] = req["per_part"] == {"A": 3, "B": 3, "C": 6, "D": 10, "E": 2} and req["total"] == 24
+    engine.record_requirements(d, {"overflow_lines": 10})
+    checks["ledger_never_shrinks"] = engine.question_requirements(d, draft)["per_part"]["D"] == 10
+
+    small = d / "small"
+    small.mkdir()
+    (small / "draft.md").write_text("# A\nx\n# B\ny\n# C\nz\n", encoding="utf-8")
+    engine.record_requirements(small, {"structure_checked": True, "estimated": True})
+    checks["small_sheet_floor_8"] = engine.question_requirements(small, small / "draft.md")["total"] == 8
+
+    def ask(part, q, ans=None, about=None):
+        qid = engine.log_question(d, part, q, about)["logged"]["id"]
+        if ans is not None:
+            engine.log_question(d, qid=qid, answer=ans)
+    ask("A", "Is this OK?", "yes")
+    ask("A", "Here is the new section order. Does this look good?", "yes")
+    ask("A", "Sections run Lecture 10 to 1: reorder to 1 to 10, or keep the review order?")
+    ask("C", "Picture p0 prints at 2.8 pt: type it out, enlarge to 70%, or drop it?", "type it", about=None)
+    g = engine.question_gate(d, draft)
+    reasons = " ".join(r["reason"] for r in g["rejected_questions"])
+    checks["rejects_vague_and_unanswered"] = ("not a specific question" in reasons and "rubber-stamp" in reasons
+                                              and "no answer" in reasons and g["status"] == "refused")
+    checks["picture_needs_about"] = any("Flagged pictures with no answered question" in x for x in g["shortfall"])
+
+    for i, q in enumerate(["Sections run Lecture 10 to 1: reorder to 1 to 10, or keep the review order?",
+                           "Lecture 3 and 7 both define the CLT: keep the Lecture 3 wording, or merge both?",
+                           "Your note on Lecture 5 says 'fix the typo': which formula has the typo?"]):
+        ask("A", q, f"answer {i}")
+    for i in range(3):
+        ask("B", f"Batch {i + 1} rewrite: keep the shorter wording, and 'CLT' orange or black bold?", "keep, orange")
+    for img in imgs:
+        ask("C", f"Picture {img} prints at 3 pt: type it, enlarge it, or crop it?", "type it", about=img)
+    for i in range(10):
+        ask("D", f"Budget question {i + 1}: keep or cut block {i + 1} (about 20 lines)?", "cut")
+    ask("E", "In p0, is the symbol sigma or delta?", "sigma", about="assets/p0.png")
+    g = engine.question_gate(d, draft)
+    checks["doubt_needs_its_own_question"] = (not g["passed"]
+                                              and any("assets/p3.png: 0.031 or 0.081" in x for x in g["shortfall"]))
+    ask("E", "In p3, is the coefficient 0.031 or 0.081?", "0.031", about="assets/p3.png")
+    g = engine.question_gate(d, draft)
+    checks["gate_passes_when_complete"] = g["passed"] and g["status"] == "passed" and g["answered_total"] >= 24
+
+    # CLI: build refuses (exit 2) without answers and builds with the user's waiver
+    cli = d / "cli"
+    cli.mkdir()
+    (cli / "draft.md").write_text("# A\nText.\n", encoding="utf-8")
+    run = lambda *a: subprocess.run([sys.executable, str(BUILD_SCRIPT), *a], capture_output=True, text=True)
+    r1 = run("build", str(cli / "draft.md"), "-o", str(cli / "x.docx"))
+    checks["cli_build_refused"] = r1.returncode == 2 and '"build_refused": true' in r1.stdout and not (cli / "x.docx").exists()
+    r2 = run("build", str(cli / "draft.md"), "-o", str(cli / "x.docx"), "--waive-questions", "don't ask me, just build")
+    checks["cli_build_waived"] = r2.returncode == 0 and (cli / "x.docx").exists() and '"waived"' in r2.stdout
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Gate Checks]     {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 10: Question Gate", "passed": not failed, "checks": {k: bool(v) for k, v in checks.items()}}
+
+
 def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
     print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
     return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
@@ -1122,6 +1321,8 @@ def main():
     results.append(test_situation_6_generic_non_sample_inputs(work_root))
     results.append(test_situation_7_formulas_structure_review(work_root))
     results.append(test_situation_8_restyle_and_style_profile(work_root))
+    results.append(test_situation_9_picture_readability(work_root))
+    results.append(test_situation_10_question_gate(work_root))
 
     if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
         rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]

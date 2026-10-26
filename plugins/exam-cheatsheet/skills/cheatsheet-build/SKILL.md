@@ -9,6 +9,9 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
 
 > `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `exam-cheatsheet/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
 
+## Question gate (build refuses without it)
+`build` first checks that enough specific questions were asked and answered (`question-gate`, see "Questioning Rules" in `exam-cheatsheet/SKILL.md`). If not, it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. **Do not work around it**: ask the missing questions, log each with `log-question`, then build again. Use `--waive-questions "<the user's exact words>"` only when the user said in this conversation that they do not want to be asked.
+
 ## Workflow
 1. **Compile `.docx`**:
    ```bash
@@ -32,4 +35,5 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
      - `highlighting_selective: true` (no over-highlighting; details in `highlight.warnings`)
      - `bullet_ratio_within_limit: true` (`<= 8%` of body paragraphs are `ListParagraph` bullets)
      - All images within `2,444,750 EMU` column bounds, all tables `3840 dxa` wide, and page estimate `<= target_pages`.
+   - Report the question count (`question_gate.answered_total` / `required_total`, or `waived`) and any picture the user chose to keep below the readable floor.
    - Provide a clickable `file://` link to the generated `.docx` in the user's working directory.

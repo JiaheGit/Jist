@@ -93,3 +93,39 @@ Put image tags at the start of the paragraph they belong to.
    - `![](assets/f1.png#inline) ![](assets/f2.png#inline)`: in-line pictures; consecutive narrow formula strips are paired 2 per row.
 4. **Exact anchor `#anchor:cx=…,cy=…,relH=…,offH=…,relV=…,offV=…`**
    - Written by `extract-docx` to preserve floating images from an existing `.docx`. Widths beyond one column are clamped.
+
+---
+
+## 6. Picture Readability (Phase 1.7) & Question Gate: Quick Reference
+
+| Command | Does | Writes |
+| :--- | :--- | :--- |
+| `trim-images draft.md [--apply]` | Crops blank margins; content keeps its printed size | `assets/_untrimmed/`, `draft.pre-trim.md` |
+| `image-check draft.md [--plan-json p.json] [--floor-pt 4.5]` | Measures text in every picture, printed size now, readable width, 5 flags | report only (+ ledger) |
+| `image-check draft.md --apply --only a.png b.png` | Resizes the approved pictures to the readable width | `draft.pre-image-check.md` |
+| `transcribe-check draft.md --swaps-json s.json [--apply]` | Typed vs. picture (vs. readable picture if unreadable) | `draft.pre-transcribe.md` |
+| `split-image draft.md --spec-json sp.json [--apply]` | Drawing pieces stay pictures, title/caption pieces become typed | `assets/<name>__partN.png`, `draft.pre-split.md` |
+| `log-question <work_dir> --part A-E --question "…" [--about x]` / `--id qN --answer "…"` | Records a question and the user's reply | `questions.json` |
+| `question-gate draft.md` | Answered vs. minimum per part; `build` runs it and refuses (exit 2) when short | — |
+
+| Readable floor | English 4.5 pt · Chinese 5 pt (sheet body 6 / 5 pt) |
+| :--- | :--- |
+| Printed font size of a picture's text | ink height px ÷ 0.95 × printed width ÷ picture width px |
+| Column width | 192.5 pt (6.79 cm) |
+
+| Flag | Criterion |
+| :--- | :--- |
+| `1_mostly_text` | ≥ 80% of the ink is text, no large drawing |
+| `2_separable_text` | Title/caption/notes above or below the drawing, set off by ≥ ~1 line of space |
+| `3_unreadable` | Smallest essential text < floor now |
+| `4_cannot_fit_column` | < floor even at full column width |
+| `5_bigger_than_needed` | ≥ 1.25 × floor and shrinking saves ≥ 1 line |
+
+| Question part | Minimum answered questions |
+| :--- | :--- |
+| A structure | 1 per check with findings, ≥ 2 |
+| B rewriting batches | ⌈sections ÷ 4⌉, ≥ 2 |
+| C pictures | 1 per flagged picture (`--about <picture>`) |
+| D page budget | 1 + ⌈abbreviation candidates ÷ 8⌉ (≥ 1) + ⌈lines over ÷ 20⌉ + 1 if under 85% |
+| E doubts | 1 per doubt (`--about`) |
+| Total | sum, ≥ 8. Rubber-stamp ("Is this OK?"), unanswered and duplicate questions do not count |

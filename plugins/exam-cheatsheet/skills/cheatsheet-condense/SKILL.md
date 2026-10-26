@@ -10,7 +10,7 @@ Use this sub-skill to interactively adjust the length and formatting style of `d
 > `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `exam-cheatsheet/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
 
 ## Mandatory Interactive Co-Editing Rule
-Never apply aggressive content deletions or Level-2 abbreviations silently unless the user explicitly requested a non-interactive run. Present the **Two-Stage Estimate** and **Candidate Level-2 Abbreviations**, ask the user for approval, and then apply their chosen levers.
+Never apply a deletion, merge, abbreviation, picture change or highlight decision without the user's answer. Follow the "Questioning Rules" in `exam-cheatsheet/SKILL.md`: one specific question per decision, with options and their line cost; no "Is this OK?" questions; log every question and answer with `log-question`. Part D needs one question per ~20 lines to cut and one per 8 abbreviation candidates; `build` refuses until the minimum is met.
 
 ## Style & Layout Rules Enforced During Condensing
 1. **No Bullet Walls (`<= 8%` Bullets)**: Convert `- ` bullet lists into **inline run-on paragraphs** (`1. ... 2. ... 3. ...` or `;`), **flush-left unbulleted lines**, or **compact `TableGrid` tables (`3840 dxa`)**.
@@ -28,7 +28,7 @@ Never apply aggressive content deletions or Level-2 abbreviations silently unles
    `abbr.json` holds ONLY the user-approved `{"Full Term": "ABBR"}` pairs. Use `--apply-default-tier2` only if the user approved the whole default list. A previous draft is saved as `draft.pre-condense.md`.
 3. **Low-Yield Content Pruning**: Suggest specific background definitions or multi-line examples to remove via `patch-chat` or direct edits.
 4. **Orphan-Tail & Inline Run-On Line Packing**: Merge fragmented short lines or tighten paragraphs whose final wrapped line uses `<25%` of the column width.
-5. **Image Layout Compression**: Crop blank screenshot margins with `trim-images` (content keeps its size). Convert standalone images into tight-wrapped floating side images (`#right-35`) or pair narrow formula strips side-by-side.
+5. **Image Layout Compression**: Crop blank screenshot margins with `trim-images` (content keeps its size). Shrink pictures flagged `5_bigger_than_needed` by `image-check` to their readable width (`--apply --only`, after the user's yes). Never shrink a picture below its readable width to save lines: unreadable pictures are typed (`transcribe-check`), split (`split-image`) or cropped instead (Phase 1.7). Convert standalone images into tight-wrapped floating side images (`#right-35`) or pair narrow formula strips side-by-side.
 6. **Formula & Picture Compaction**: Offer `compact_latex` for tall formulas from `estimate.math.tall_formulas_sample` (e.g. a stacked fraction as `a/b`), and swap formula/table pictures for typed text only where `transcribe-check` shows `lines_saved > 0` and the user approved the transcription.
 7. **Merge Repeats**: Resolve `redundancy` findings the user chose to merge (keep the fuller wording, one definition per term).
 8. **Under-Budget Expansion**: If the draft is under budget (`<0.85` pages), offer to add worked exam problem templates or formula checklists.

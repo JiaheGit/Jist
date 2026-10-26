@@ -21,7 +21,7 @@ Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`
         python3 "<skills_root>/exam-cheatsheet/scripts/build.py" ingest-folder --text "<text.md>" --images-dir "<images_dir>" -o "<work_dir>"
         ```
      2. Inspect each image with vision (your image-viewing tool, e.g. `Read` in Claude Code), create `image_map.json` (using `"position": "prepend"`, `"append"`, `"insert_after"`, or `"insert_before"`), and re-run `ingest-folder --image-map "<work_dir>/image_map.json"`.
-   - Then run the structure & content review from `exam-cheatsheet/SKILL.md` Phase 1.5 (`outline` for AI notes and section order, `redundancy`, `transcribe-check` for formula/table pictures, `math-scan` for pasted LaTeX) and settle it with the user before estimating the final length.
+   - Then run the structure & content review from `exam-cheatsheet/SKILL.md` Phase 1.5 (`outline` for AI notes and section order, `redundancy`, `math-scan` for pasted LaTeX) and the picture phase 1.7 (`trim-images`, `image-check`, then `transcribe-check` / `split-image` / resizing), and settle them with the user before estimating the final length.
 2. **Run Two-Stage Estimation & Style Diagnostics**:
    ```bash
    python3 "<skills_root>/exam-cheatsheet/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
@@ -36,7 +36,8 @@ Use this sub-skill when the user wants to evaluate how many 4-column A4 pages (`
    - **Formulas (`math`)**: number of formulas, tall formulas with their extra lines, and `lines_saved_if_compacted` (stacked fractions written as `a/b`).
    - **Projected Length After Candidate Level-2 Abbreviations**.
    - **Section Breakdown** (lines, images, and tables per module).
-   - **MANDATORY INTERACTIVE CHECKPOINT**: Ask the user to confirm:
+   - **Question minimum (`question_minimum`)**: the answered questions `build` will require per part (A structure, B rewriting, C pictures, D budget, E doubts). Part D = 1 (page count) + 1 per 8 abbreviation candidates + 1 per 20 lines over budget (+1 if under 85%).
+   - **MANDATORY INTERACTIVE CHECKPOINT** (follow the "Questioning Rules" in `exam-cheatsheet/SKILL.md`; log each question and answer with `log-question --part D`): Ask the user to confirm:
      1. Their **target page count** (`1`, `2`, `3`... A4 pages; minimum unit is 1 A4 page).
      2. Which **Level-2 abbreviations** from `tier2_abbreviation_candidates` they want to approve or exclude.
-     3. Which content or image adjustments they want to apply next.
+     3. Which specific blocks to cut or compact: one question per block of about 20 lines, naming the block and its line cost (no "Which cuts do you want?" catch-all).

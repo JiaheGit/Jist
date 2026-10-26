@@ -15,6 +15,10 @@ Zero-dependency Python 3 script for:
 9. outline / reorder / redundancy : structure review (section order, AI notes, repeated content)
 10. math-scan / transcribe-check  : LaTeX formulas ($...$ -> native Word equations) and picture-vs-typed space check
 11. trim-images  : crop blank margins off screenshots (content keeps its printed size)
+12. image-check / split-image : measure the text in pictures, flag the ones that need a decision, size them to
+                   the narrowest readable width, cut text off a drawing
+13. log-question / question-gate : record questions asked to the user and their answers; build refuses to run
+                   until enough specific questions were answered
 """
 
 import argparse
@@ -3723,14 +3727,20 @@ def _apply_swap(lines: list, swap: dict):
     return lines, f"image not found in draft: {target}"
 
 
-def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: int = 1, apply: bool = False) -> dict:
-    """Compare a picture (formula / table screenshot) with its typed version, in sheet lines.
-    swaps: [{"image": "assets/f1.png", "text": "$...$" or table Markdown, "placement": "auto"|"after"}].
-    With apply=True only swaps that save space (or carry "force": true) are written; the image file stays in assets/."""
+def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: int = 1, apply: bool = False,
+                     floor_pt: float = None) -> dict:
+    """Compare a picture (formula / table / plain-text screenshot) with its typed version, in sheet lines.
+    swaps: [{"image": "assets/f1.png", "text": "$...$", table Markdown or plain text, "placement": "auto"|"after",
+             "uncertain": ["β or B in line 2"], "confirmed": false, "force": false}].
+    A picture whose text would print below the readable floor is compared with the same picture enlarged to a
+    readable size, because keeping an unreadable picture saves nothing. Swaps with "uncertain" readings are
+    never applied until the user has checked them ("confirmed": true). The image file stays in assets/."""
     md_text = draft_path.read_text(encoding="utf-8")
     assets_base = draft_path.parent
+    floor = floor_pt or READABLE_FLOOR_PT[detect_language(md_text, lang)]
     base_lines = md_text.splitlines()
     base_total = estimate_markdown_lines(md_text, assets_base, lang, pages)["total_lines"]
+    tags = {r: t for _, t, r in reversed(_draft_image_tags(md_text))}
     results, accepted = [], []
     for sw in swaps:
         new_lines, err = _apply_swap(base_lines, sw)
@@ -3740,10 +3750,43 @@ def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: i
         total = estimate_markdown_lines("\n".join(new_lines), assets_base, lang, pages)["total_lines"]
         saved = round(base_total - total, 2)
         unknown = [c for f in find_math_spans(sw["text"]) for c in measure_latex(f)["unknown_commands"]]
-        decision = "use_text" if (saved > 0 or sw.get("force")) else "keep_picture"
-        results.append({"image": sw["image"], "lines_with_picture": base_total, "lines_with_text": total,
-                        "lines_saved": saved, "decision": decision, "unknown_latex_commands": unknown})
-        if decision == "use_text" and not unknown:
+        uncertain = sw.get("uncertain") or []
+        res = {"image": sw["image"], "lines_with_picture": base_total, "lines_with_text": total, "lines_saved": saved}
+
+        # How readable is the picture as it is now?
+        rel = sw["image"].split("#")[0]
+        tag = tags.get(rel)
+        meas = None
+        if tag and (assets_base / rel).exists():
+            pi = parse_image_tag(tag, assets_base)
+            try:
+                meas = measure_picture(assets_base / rel, pi["cx"], floor, sw.get("text_px"))
+            except Exception:
+                meas = None
+        readable_now = not meas or meas.get("printed_text_pt") is None or meas["printed_text_pt"] >= floor
+        if meas and meas.get("printed_text_pt") is not None:
+            res["picture_text_pt_now"] = meas["printed_text_pt"]
+        if readable_now:
+            decision = "use_text" if saved > 0 else "keep_picture"
+            reason = "typed text saves lines" if saved > 0 else "the picture is readable and costs fewer lines"
+        elif meas["readable_width_pt"] * EMU_PER_PT > COL_W_EMU:
+            decision, reason = "use_text", (f"the picture cannot be readable in one column "
+                                            f"({meas['text_pt_at_full_column']} pt at full width)")
+        else:
+            new_tag = _resize_tag(tag, pi, int(meas["readable_width_pt"] * EMU_PER_PT), assets_base)
+            readable_total = estimate_markdown_lines(md_text.replace(tag, new_tag, 1), assets_base, lang, pages)["total_lines"]
+            res["lines_with_readable_picture"] = readable_total
+            if total <= readable_total:
+                decision, reason = "use_text", "typed text costs no more lines than the picture at a readable size"
+            else:
+                decision, reason = "ask_user", (f"the picture is unreadable now ({meas['printed_text_pt']} pt); readable it "
+                                                f"costs {round(total - readable_total, 1)} fewer lines than typed text")
+        if sw.get("force"):
+            decision, reason = "use_text", "user asked for the typed version"
+        res.update({"decision": decision, "reason": reason, "unknown_latex_commands": unknown,
+                    "uncertain": uncertain, "needs_user_check": bool(uncertain) and not sw.get("confirmed")})
+        results.append(res)
+        if decision == "use_text" and not unknown and not res["needs_user_check"]:
             accepted.append(sw)
     combined_lines = base_lines
     for sw in accepted:
@@ -3755,7 +3798,7 @@ def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: i
         shutil.copy2(draft_path, backup)
         draft_path.write_text("\n".join(combined_lines) + "\n", encoding="utf-8")
     return {"draft_path": str(draft_path), "applied": bool(apply and accepted), "backup_draft": str(backup) if backup else None,
-            "lines_before": base_total, "lines_after_accepted_swaps": combined_total,
+            "readable_floor_pt": floor, "lines_before": base_total, "lines_after_accepted_swaps": combined_total,
             "total_lines_saved": round(base_total - combined_total, 2), "swaps": results}
 
 
@@ -3869,6 +3912,498 @@ def trim_images(draft_path: Path, only: list = None, tolerance: int = 10, pad_px
 
 
 # ============================================================================
+# Picture readability: image-check (measure + resize) and split-image
+# ============================================================================
+
+# Smallest printed font size a student can still read on a laser-printed sheet. Starting values: the sheet
+# body is 6 pt (EN) / 5 pt (CN); Chinese characters need more strokes, so their floor is higher. The user's
+# own print test should replace them (--floor-pt).
+READABLE_FLOOR_PT = {"en": 4.5, "zh": 5.0}
+OVERSIZE_FACTOR = 1.25   # text this much above the floor is "bigger than needed" (criterion 5)
+FIT_MARGIN = 1.05        # resize to 5% above the floor to absorb the measuring error
+EMU_PER_PT = 12700
+
+
+def _draft_image_tags(md_text: str) -> list:
+    """(line_index, tag, rel_path) for every image tag in the draft, in order."""
+    out = []
+    for i, line in enumerate(md_text.splitlines()):
+        for tag in re.findall(r"!\[[^\]]*\]\([^)]+\)", line):
+            out.append((i, tag, _TAG_RE.match(tag).group(2)))
+    return out
+
+
+def _resize_tag(tag: str, pi: dict, new_cx: int, assets_base: Path) -> str:
+    """Rewrite an image tag so the picture prints new_cx EMU wide (same aspect, same layout family). The
+    shorthand spec is rescaled first; if its height caps would stop it reaching the width, explicit sizes are
+    written instead (the shorthand flag is kept, so pairing and anti-pinch still apply)."""
+    new_cx = int(min(COL_W_EMU, max(1, new_cx)))
+    cand = _rescale_image_tag(tag, new_cx / float(pi["cx"]), new_cx / float(pi["cx"]))
+    got = parse_image_tag(cand, assets_base)
+    if got and abs(got["cx"] - new_cx) <= 0.03 * new_cx:
+        return cand
+    q = dict(pi)
+    q["cx"], q["cy"] = new_cx, int(new_cx * pi["aspect"])
+    if q["mode"] == "anchor":
+        if pi.get("side") == "left":
+            q["offH"] = 0
+        elif new_cx >= int(COL_W_EMU * 0.95):
+            q["offH"] = 16510
+        else:
+            # Right-hand float (the skill's default side), also for a full-width picture shrunk to a side float
+            q["offH"] = COL_W_EMU - new_cx
+        q["px"], q["py"] = _calc_wrap_poly_bounds(q["cx"], q["cy"])
+    return format_parsed_image_to_tag(q).replace("![](", tag[:tag.index("](") + 2], 1)
+
+
+def _replace_tag_once(md_text: str, old: str, new: str) -> str:
+    return md_text.replace(old, new, 1)
+
+
+def measure_picture(img_path: Path, cx_emu: int, floor_pt: float, text_px: float = None) -> dict:
+    """Text size of one picture now, and the width it needs to stay readable."""
+    import image_text
+    a = image_text.analyze(img_path, text_px)
+    col_pt = COL_W_EMU / float(EMU_PER_PT)
+    width_pt = cx_emu / float(EMU_PER_PT)
+    res = {"analysis": a, "printed_width_pt": round(width_pt, 1),
+           "printed_width_pct_of_column": round(100 * width_pt / col_pt)}
+    basis = a.get("basis_text_px")
+    if not basis or a.get("kind_guess") in ("blank", "graphic"):
+        res.update({"printed_text_pt": None, "readable_width_pt": None})
+        return res
+    now_pt = image_text.printed_text_pt(width_pt, a["width_px"], basis)
+    need_pt = image_text.readable_width_pt(floor_pt, a["width_px"], basis) * FIT_MARGIN
+    res.update({
+        "printed_text_pt": round(now_pt, 2),
+        "readable_width_pt": round(need_pt, 1),
+        "readable_width_pct_of_column": round(100 * need_pt / col_pt),
+        "text_pt_at_full_column": round(image_text.printed_text_pt(col_pt, a["width_px"], basis), 2),
+    })
+    return res
+
+
+def image_check(draft_path: Path, plan: dict = None, floor_pt: float = None, lang: str = "auto", pages: int = 1,
+                apply: bool = False, only: list = None) -> dict:
+    """Measure the text in every picture of the draft, flag the pictures that need the user's decision, and
+    (with apply=True, for the pictures named in `only`) resize them to the narrowest readable width.
+    plan: {"assets/x.png": {"text_px": 14, "no_text_to_read": true, "flag": "reason", "floor_pt": 4}}."""
+    plan = plan or {}
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    resolved_lang = detect_language(md_text, lang)
+    floor = floor_pt or READABLE_FLOOR_PT[resolved_lang]
+    base_total = estimate_markdown_lines(md_text, assets_base, lang, pages)["total_lines"]
+
+    seen, images, resized = set(), [], {}
+    for _, tag, rel in _draft_image_tags(md_text):
+        if rel in seen:
+            continue
+        seen.add(rel)
+        entry = {"image": rel, "tag": tag}
+        src = assets_base / rel
+        pi = parse_image_tag(tag, assets_base)
+        if not src.exists() or pi is None:
+            entry["error"] = "file not found"
+            images.append(entry)
+            continue
+        opts = plan.get(rel) or plan.get(Path(rel).name) or {}
+        img_floor = float(opts.get("floor_pt", floor))
+        try:
+            m = measure_picture(src, pi["cx"], img_floor, opts.get("text_px"))
+        except Exception as exc:  # unreadable file format: report, never stop the run
+            entry["error"] = f"cannot measure: {exc}"
+            images.append(entry)
+            continue
+        a = m.pop("analysis")
+        entry.update(m)
+        entry.update({
+            "px": [a["width_px"], a["height_px"]],
+            "kind_guess": a.get("kind_guess"),
+            "text_lines_found": a.get("text_lines", 0),
+            "text_sizes_px": a.get("text_sizes", []),
+            "smallest_text_used_px": a.get("basis_text_px"),
+            "measured_by": a.get("basis_source"),
+            "confidence": a.get("confidence", "low"),
+            "low_confidence_reasons": a.get("low_confidence_reasons", []),
+            "smaller_text_ignored": a.get("smaller_text_ignored", []),
+            "separable_text": a.get("separable_text", []),
+        })
+        if opts.get("no_text_to_read"):
+            entry.update({"printed_text_pt": None, "readable_width_pt": None, "measured_by": "agent: no text to read"})
+
+        flags = []
+        now_pt = entry.get("printed_text_pt")
+        target_cx = None
+        if entry["kind_guess"] in ("text_only", "table_or_boxed_text") and not opts.get("no_text_to_read"):
+            flags.append("1_mostly_text")
+        if entry["separable_text"]:
+            flags.append("2_separable_text")
+        if now_pt is not None:
+            need_cx = int(entry["readable_width_pt"] * EMU_PER_PT)
+            if entry["readable_width_pt"] * EMU_PER_PT > COL_W_EMU:
+                flags.append("4_cannot_fit_column")
+                target_cx = COL_W_EMU
+            elif now_pt < img_floor:
+                flags.append("3_unreadable")
+                target_cx = need_cx
+            elif now_pt >= img_floor * OVERSIZE_FACTOR:
+                target_cx = need_cx  # criterion 5 only if the shrink saves >= 1 line (checked below)
+        if opts.get("flag"):
+            flags.append("agent: " + str(opts["flag"]))
+
+        if target_cx and abs(target_cx - pi["cx"]) > 0.03 * pi["cx"]:
+            new_tag = _resize_tag(tag, pi, target_cx, assets_base)
+            new_total = estimate_markdown_lines(_replace_tag_once(md_text, tag, new_tag), assets_base, lang, pages)["total_lines"]
+            entry["resized_tag"] = new_tag
+            entry["lines_change_if_resized"] = round(new_total - base_total, 1)
+            if now_pt >= img_floor * OVERSIZE_FACTOR and new_total <= base_total - 1:
+                flags.append("5_bigger_than_needed")
+            if any(f[:2] in ("3_", "4_", "5_") for f in flags):
+                resized[rel] = (tag, new_tag)
+        entry["flags"] = flags
+        entry["flagged"] = bool(flags)
+        entry["next_step"] = _picture_next_step(entry, img_floor)
+        images.append(entry)
+
+    applied = []
+    backup = None
+    if apply and only:
+        new_md = md_text
+        for rel, (old, new) in resized.items():
+            if any(o in rel for o in only):
+                new_md = new_md.replace(old, new)
+                applied.append(rel)
+        if applied:
+            backup = draft_path.with_name(draft_path.stem + ".pre-image-check" + draft_path.suffix)
+            shutil.copy2(draft_path, backup)
+            draft_path.write_text(new_md, encoding="utf-8")
+
+    flagged = [e for e in images if e.get("flagged")]
+    low_conf = [e["image"] for e in images if e.get("confidence") == "low" and e.get("measured_by") == "auto"]
+    for e in images:
+        e.pop("tag", None)
+    return {"draft_path": str(draft_path), "readable_floor_pt": floor, "language": resolved_lang,
+            "images_checked": len(images), "images_flagged": len(flagged),
+            "flagged_images": [e["image"] for e in flagged],
+            "check_by_looking": low_conf,
+            "applied": applied, "backup_draft": str(backup) if backup else None,
+            "lines_before": base_total, "images": images}
+
+
+def _picture_next_step(e: dict, floor: float) -> str:
+    """One-line recommendation following the picture decision order in SKILL.md."""
+    f = e.get("flags", [])
+    if "1_mostly_text" in f:
+        return "Type it out: write the LaTeX / table / text and run transcribe-check (it also compares with a readable-size picture)."
+    if "2_separable_text" in f:
+        return "Split it: split-image with the 'separable_text' boxes; type the title/caption, keep the drawing."
+    if "4_cannot_fit_column" in f:
+        return (f"Even a full column prints its text at {e.get('text_pt_at_full_column')} pt (< {floor}). "
+                "Ask: crop to the needed part, split off the text, type it, or accept it small.")
+    if "3_unreadable" in f:
+        return (f"Text prints at {e.get('printed_text_pt')} pt (< {floor}). Ask: enlarge to "
+                f"{e.get('readable_width_pct_of_column')}% of the column ({e.get('lines_change_if_resized'):+} lines), crop, or type it.")
+    if "5_bigger_than_needed" in f:
+        return (f"Text prints at {e.get('printed_text_pt')} pt; shrinking to {e.get('readable_width_pct_of_column')}% "
+                f"saves {-e.get('lines_change_if_resized', 0)} lines. Ask before applying.")
+    if any(x.startswith("agent:") for x in f):
+        return "Ask the user about the issue you flagged."
+    return "No change needed."
+
+
+def split_image(draft_path: Path, specs: list, lang: str = "auto", pages: int = 1, floor_pt: float = None,
+                apply: bool = False) -> dict:
+    """Cut a picture into pieces: drawing pieces stay pictures (each sized on its own), text pieces become typed
+    text. spec: {"image": "assets/c.png", "pieces": [{"box": [l,t,r,b], "size": "fit"|"same"|"<spec>"},
+    {"box": [...], "text": "typed text"}], "uncertain": [...], "confirmed": bool}. Typed text from above the first
+    drawing piece goes before it, the rest after it ("text_position": "before"|"after" puts it all on one side)."""
+    import image_text
+    import image_trim
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    resolved_lang = detect_language(md_text, lang)
+    floor = floor_pt or READABLE_FLOOR_PT[resolved_lang]
+    base_total = estimate_markdown_lines(md_text, assets_base, lang, pages)["total_lines"]
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_split_"))
+    results, writes, new_md = [], [], md_text
+    try:
+        for n, sp in enumerate(specs):
+            rel = sp["image"]
+            hit = next(((i, t) for i, t, r in _draft_image_tags(new_md) if r == rel), None)
+            if hit is None:
+                results.append({"image": rel, "error": "image not found in draft"})
+                continue
+            line_idx, tag = hit
+            pi = parse_image_tag(tag, assets_base)
+            src = assets_base / rel
+            img, tmp = image_text.load_image(src)
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+            W, H = img["width"], img["height"]
+            pic_tags, texts, pieces_out = [], [], []
+            for k, piece in enumerate(sp.get("pieces", [])):
+                l, t, r, b = [int(v) for v in piece["box"]]
+                l, t, r, b = max(0, l), max(0, t), min(W, r), min(H, b)
+                if r <= l or b <= t:
+                    pieces_out.append({"box": piece["box"], "error": "empty box"})
+                    continue
+                if "text" in piece:
+                    texts.append(((t, b), piece["text"]))
+                    pieces_out.append({"box": [l, t, r, b], "becomes": "typed text"})
+                    continue
+                stem = Path(rel).stem
+                piece_rel = str(Path(rel).with_name(f"{stem}__part{k + 1}.png"))
+                tmp_png = tmp_dir / f"{n}_{k}.png"
+                image_trim.write_png(tmp_png, img, (l, t, r, b))
+                size = piece.get("size", "fit")
+                same_cx = int(pi["cx"] * (r - l) / float(W))
+                tmp_tag = tag.replace(f"]({rel}", f"]({tmp_png}", 1)
+                ppi = parse_image_tag(tmp_tag, assets_base)
+                info = {"box": [l, t, r, b], "becomes": "picture", "file": piece_rel}
+                if size == "same":
+                    target = same_cx
+                elif size == "fit":
+                    meas = measure_picture(tmp_png, same_cx, floor, piece.get("text_px"))
+                    target = int(meas["readable_width_pt"] * EMU_PER_PT) if meas.get("readable_width_pt") else same_cx
+                    info.update({"text_pt_at_same_scale": meas.get("printed_text_pt"),
+                                 "readable_width_pct_of_column": meas.get("readable_width_pct_of_column")})
+                    if meas.get("readable_width_pt") and meas["readable_width_pt"] * EMU_PER_PT > COL_W_EMU:
+                        info["warning"] = f"text stays below {floor} pt even at full column width"
+                else:
+                    target = None
+                if target is None:
+                    new_tag = f"![]({tmp_png}#{size})"
+                else:
+                    new_tag = _resize_tag(tmp_tag, ppi, target, assets_base)
+                pic_tags.append((new_tag, str(tmp_png), piece_rel, t))
+                info["printed_width_pct_of_column"] = round(100 * min(COL_W_EMU, target or same_cx) / COL_W_EMU)
+                pieces_out.append(info)
+                writes.append((tmp_png, assets_base / piece_rel))
+
+            lines = new_md.splitlines()
+            line = lines[line_idx]
+            joined_tags = " ".join(pt[0] for pt in pic_tags)
+            new_line = line.replace(tag, joined_tags, 1).strip()
+            marker = f"<!-- split-from: {rel} -->"
+            # Text cut from above the drawing (a title) goes before it, text from below (a caption) after it
+            first_pic_top = min((pt[3] for pt in pic_tags), default=H)
+            pos = sp.get("text_position")
+            before = [x for (tb, tx) in texts if pos == "before" or (pos is None and tb[1] <= first_pic_top)
+                      for x in tx.splitlines()]
+            after = [x for (tb, tx) in texts if not (pos == "before" or (pos is None and tb[1] <= first_pic_top))
+                     for x in tx.splitlines()]
+            block = [marker] + before + ([new_line] if new_line else []) + after
+            new_md_try = "\n".join(lines[:line_idx] + block + lines[line_idx + 1:])
+            est_md = new_md_try
+            new_md_final = new_md_try
+            for _, tmp_path, final_rel, _ in pic_tags:
+                new_md_final = new_md_final.replace(tmp_path, final_rel)
+            total = estimate_markdown_lines(est_md, assets_base, lang, pages)["total_lines"]
+            uncertain = sp.get("uncertain") or []
+            blocked = bool(uncertain) and not sp.get("confirmed")
+            results.append({"image": rel, "pieces": pieces_out, "lines_saved": round(base_total - total, 1),
+                            "uncertain": uncertain, "blocked_until_user_confirms": blocked})
+            if not blocked:
+                new_md = new_md_final
+                base_total = estimate_markdown_lines(new_md, assets_base, lang, pages)["total_lines"] if apply else base_total
+
+        backup = None
+        written = []
+        if apply and new_md != md_text:
+            for tmp_png, dst in writes:
+                if dst.name in new_md:
+                    shutil.copy2(tmp_png, dst)
+                    written.append(str(dst.relative_to(assets_base)))
+            backup = draft_path.with_name(draft_path.stem + ".pre-split" + draft_path.suffix)
+            shutil.copy2(draft_path, backup)
+            draft_path.write_text(new_md + ("\n" if not new_md.endswith("\n") else ""), encoding="utf-8")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return {"draft_path": str(draft_path), "applied": bool(apply and backup), "backup_draft": str(backup) if backup else None,
+            "files_written": written, "readable_floor_pt": floor, "splits": results}
+
+
+# ============================================================================
+# Question gate: the agent must ask the user enough specific questions
+# ============================================================================
+# Ledger of what needed the user's decision (written by outline, redundancy, image-check, estimate,
+# transcribe-check and split-image; values only grow, so fixing an issue never lowers the requirement), and the
+# question log (questions.json, written with log-question). `build` refuses to run until the gate passes.
+
+REQUIREMENTS_FILE = "question_requirements.json"
+QUESTIONS_FILE = "questions.json"
+QUESTION_FLOOR = 8
+PARTS = {
+    "A": "structure (order, repeats, notes to the AI)",
+    "B": "rewriting & highlighting batches",
+    "C": "flagged pictures",
+    "D": "page budget (pages, abbreviations, cuts)",
+    "E": "doubts (uncertain readings, unclear notes or terms)",
+}
+_VAGUE_QUESTION_RE = re.compile(
+    r"(?i)^\s*(is (this|that|it|everything) (ok|okay|fine|good|correct|alright)|"
+    r"(shall|should|can|may) i (proceed|continue|go ahead|start|build)|"
+    r"(ok|okay|good|fine|proceed|continue|go ahead)|any (other )?(questions|changes|comments|feedback)|"
+    r"does (this|that|it) look (ok|okay|good|fine|right)|((it|this|that) )?looks? (ok|okay|good|fine|right)|"
+    r"sounds? good|(all|everything) good|do you (agree|approve)|"
+    r"(are you|is everyone) (happy|ok|okay|satisfied)( with (this|that|it))?|"
+    r"这样(可以|行)吗|可以吗|行吗|继续吗|没问题吧)\s*[?？]?\s*$")
+
+
+def _load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def record_requirements(work_dir: Path, update: dict):
+    """Merge new findings into the ledger. Lists are unioned, numbers keep their maximum."""
+    path = Path(work_dir) / REQUIREMENTS_FILE
+    led = _load_json(path, {})
+    for k, v in update.items():
+        if isinstance(v, list):
+            cur = led.get(k, [])
+            led[k] = cur + [x for x in v if x not in cur]
+        elif isinstance(v, (int, float)):
+            led[k] = max(led.get(k, 0), v)
+        else:
+            led[k] = v
+    path.write_text(json.dumps(led, indent=2, ensure_ascii=False), encoding="utf-8")
+    return led
+
+
+def count_top_sections(md_text: str) -> int:
+    """Sections = headings at the shallowest heading level used in the draft (# if any, else ## ...)."""
+    levels = [len(m.group(1)) for m in re.finditer(r"(?m)^(#{1,6})\s+\S", md_text)]
+    if not levels:
+        return 1
+    top = min(levels)
+    return sum(1 for lv in levels if lv == top)
+
+
+def question_requirements(work_dir: Path, draft_path: Path = None) -> dict:
+    """Minimum answered questions per part (A-E) and in total, from the ledger."""
+    led = _load_json(Path(work_dir) / REQUIREMENTS_FILE, {})
+    sections = led.get("sections", 0)
+    if draft_path and Path(draft_path).exists():
+        sections = max(sections, count_top_sections(Path(draft_path).read_text(encoding="utf-8")))
+    images = led.get("images_in_draft", 0)
+    over = led.get("overflow_lines", 0)
+    req = {
+        "A": max(2, len(led.get("structure_checks_with_findings", []))),
+        "B": max(2, math.ceil(sections / 4.0)),
+        "C": len(led.get("flagged_images", [])),
+        "D": 1 + max(1, math.ceil(led.get("abbreviation_candidates", 0) / 8.0)) + math.ceil(max(0, over) / 20.0)
+             + (1 if led.get("under_85pct_budget") else 0),
+        "E": len(led.get("doubts", [])),
+    }
+    missing_steps = []
+    if "estimated" not in led:
+        missing_steps.append("estimate has not been run (Phase 2), so part D cannot be known")
+    if images and "image_check_done" not in led:
+        missing_steps.append("the draft has pictures but image-check has not been run, so part C cannot be known")
+    if "structure_checked" not in led:
+        missing_steps.append("outline / redundancy have not been run (Phase 1.5), so part A cannot be known")
+    return {"per_part": req, "total": max(QUESTION_FLOOR, sum(req.values())), "sections": sections,
+            "flagged_images": led.get("flagged_images", []), "doubts": led.get("doubts", []),
+            "missing_steps": missing_steps}
+
+
+def _norm_q(text: str) -> str:
+    return re.sub(r"\W+", " ", text.lower()).strip()
+
+
+def log_question(work_dir: Path, part: str = None, question: str = None, about: str = None,
+                 qid: str = None, answer: str = None) -> dict:
+    """Add an asked question (part + question) or record the user's answer to one (qid + answer)."""
+    path = Path(work_dir) / QUESTIONS_FILE
+    log = _load_json(path, {"questions": []})
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    if qid:
+        q = next((x for x in log["questions"] if x["id"] == qid), None)
+        if q is None:
+            return {"error": f"no question with id {qid}"}
+        q["answer"], q["answered_at"] = answer, now
+    else:
+        if part not in PARTS:
+            return {"error": f"part must be one of {list(PARTS)}"}
+        q = {"id": f"q{len(log['questions']) + 1}", "part": part, "question": question, "about": about,
+             "asked_at": now, "answer": None}
+        log["questions"].append(q)
+    path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
+    return {"logged": q}
+
+
+def question_gate(work_dir: Path, draft_path: Path = None) -> dict:
+    """Compare the answered questions with the minimum. passed=False blocks build."""
+    work_dir = Path(work_dir)
+    req = question_requirements(work_dir, draft_path)
+    log = _load_json(work_dir / QUESTIONS_FILE, {"questions": []})
+    counted = {p: 0 for p in PARTS}
+    covered_images, covered_doubts, rejected, seen = set(), set(), [], set()
+    for q in log.get("questions", []):
+        text = (q.get("question") or "").strip()
+        ans = (q.get("answer") or "").strip()
+        reason = None
+        if not ans:
+            reason = "no answer from the user recorded"
+        elif len(text) < 20 or not re.search(r"[?？]", text):
+            reason = "not a specific question (needs a full question with a '?')"
+        elif any(_VAGUE_QUESTION_RE.match(part) for part in
+                 (text, re.split(r"[:：]", text)[-1], re.split(r"(?<=[.。!！])\s*", text.rstrip("?？ "))[-1] + "?")):
+            reason = "rubber-stamp question ('Is this OK?' / 'Shall I proceed?') does not count"
+        elif _norm_q(ans) == _norm_q(text):
+            reason = "answer repeats the question"
+        elif _norm_q(text) in seen:
+            reason = "duplicate of an earlier question"
+        if reason:
+            rejected.append({"id": q.get("id"), "question": text[:120], "reason": reason})
+            continue
+        seen.add(_norm_q(text))
+        counted[q["part"]] = counted.get(q["part"], 0) + 1
+        about = q.get("about") or ""
+        if q["part"] == "C":
+            for img in req["flagged_images"]:
+                if about and (about in img or img in about):
+                    covered_images.add(img)
+        if q["part"] == "E":
+            for d in req["doubts"]:
+                if about and (about in d or d.startswith(about)):
+                    covered_doubts.add(d)
+    shortfall = []
+    for p, need in req["per_part"].items():
+        if counted.get(p, 0) < need:
+            shortfall.append(f"Part {p} ({PARTS[p]}): {counted.get(p, 0)} answered, needs {need}")
+    total = sum(counted.values())
+    if total < req["total"]:
+        shortfall.append(f"Total: {total} answered, needs {req['total']}")
+    uncovered_images = [i for i in req["flagged_images"] if i not in covered_images]
+    if uncovered_images:
+        shortfall.append("Flagged pictures with no answered question about them (log with --about <image>): "
+                         + ", ".join(uncovered_images))
+    uncovered_doubts = [d for d in req["doubts"] if d not in covered_doubts]
+    if uncovered_doubts:
+        shortfall.append("Doubts never asked about (log with --about '<doubt text>'): " + "; ".join(uncovered_doubts))
+    shortfall += req["missing_steps"]
+    waiver = log.get("waiver")
+    passed = not shortfall
+    return {"passed": passed or bool(waiver), "status": "passed" if passed else ("waived" if waiver else "refused"),
+            "waiver": waiver, "required": req["per_part"], "required_total": req["total"],
+            "answered": counted, "answered_total": total, "shortfall": shortfall, "rejected_questions": rejected}
+
+
+def waive_questions(work_dir: Path, user_quote: str) -> dict:
+    """Record the user's own words asking not to be asked. Only for an explicit user request."""
+    path = Path(work_dir) / QUESTIONS_FILE
+    log = _load_json(path, {"questions": []})
+    log["waiver"] = {"user_quote": user_quote, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
+    return log["waiver"]
+
+
+# ============================================================================
 # CLI Entrypoint
 # ============================================================================
 
@@ -3920,6 +4455,8 @@ def main():
     p_bld.add_argument("--pages", type=int, default=1)
     p_bld.add_argument("--style", type=Path, default=None,
                        help="Colour-scheme overrides (default: style.json next to draft.md, if present)")
+    p_bld.add_argument("--waive-questions", default=None, metavar="USER_QUOTE",
+                       help="ONLY when the user explicitly said not to be asked: their exact words. Recorded in questions.json")
 
     # 7. verify
     p_ver = sub.add_parser("verify", help="Verify generated .docx structure, page fit, images, and tables")
@@ -3970,6 +4507,7 @@ def main():
     p_tc.add_argument("--apply", action="store_true", help="Write the swaps that save space (backup kept)")
     p_tc.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
     p_tc.add_argument("--pages", type=int, default=1)
+    p_tc.add_argument("--floor-pt", type=float, default=None)
 
     p_tr = sub.add_parser("trim-images", help="Crop blank margins off screenshots in draft.md (report first, --apply to write)")
     p_tr.add_argument("draft", type=Path)
@@ -3980,6 +4518,35 @@ def main():
     p_tr.add_argument("--apply", action="store_true", help="Write cropped images and rescale tags (originals kept)")
     p_tr.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
     p_tr.add_argument("--pages", type=int, default=1)
+
+    p_ic = sub.add_parser("image-check", help="Measure the text in every picture, flag pictures that need a decision, resize")
+    p_ic.add_argument("draft", type=Path)
+    p_ic.add_argument("--plan-json", type=Path, default=None,
+                      help='{"assets/x.png": {"text_px": 14, "no_text_to_read": true, "flag": "why", "floor_pt": 4}}')
+    p_ic.add_argument("--floor-pt", type=float, default=None, help="Smallest readable printed font size (default 4.5 EN / 5 CN)")
+    p_ic.add_argument("--apply", action="store_true", help="Resize the pictures named in --only to their readable width")
+    p_ic.add_argument("--only", nargs="*", default=None, help="Pictures the user approved for resizing")
+    p_ic.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_ic.add_argument("--pages", type=int, default=1)
+
+    p_sp = sub.add_parser("split-image", help="Cut a picture into drawing pieces (pictures) and text pieces (typed)")
+    p_sp.add_argument("draft", type=Path)
+    p_sp.add_argument("--spec-json", type=Path, required=True)
+    p_sp.add_argument("--floor-pt", type=float, default=None)
+    p_sp.add_argument("--apply", action="store_true", help="Write the pieces and the new draft (backup kept)")
+    p_sp.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_sp.add_argument("--pages", type=int, default=1)
+
+    p_lq = sub.add_parser("log-question", help="Log a question asked to the user, or the user's answer to it")
+    p_lq.add_argument("work_dir", type=Path)
+    p_lq.add_argument("--part", choices=list(PARTS), help="A structure, B rewriting, C pictures, D budget, E doubts")
+    p_lq.add_argument("--question", default=None)
+    p_lq.add_argument("--about", default=None, help="Picture path (part C) or doubt text (part E) the question is about")
+    p_lq.add_argument("--id", dest="qid", default=None, help="Question id to attach the answer to")
+    p_lq.add_argument("--answer", default=None, help="The user's reply, in their own words")
+
+    p_qg = sub.add_parser("question-gate", help="Check that enough specific questions were asked and answered")
+    p_qg.add_argument("draft", type=Path)
 
     args = parser.parse_args()
 
@@ -3996,6 +4563,17 @@ def main():
     elif args.cmd == "estimate":
         load_style_profile(args.draft.parent / "style.json")
         res = run_two_stage_estimate(args.draft, args.lang, args.pages)
+        raw = res["raw_estimate"]
+        md_now = args.draft.read_text(encoding="utf-8")
+        record_requirements(args.draft.parent, {
+            "estimated": True,
+            "abbreviation_candidates": len(res["tier2_abbreviation_candidates"]),
+            "overflow_lines": max(0, raw["delta_lines"]),
+            "sections": count_top_sections(md_now),
+            "images_in_draft": len(re.findall(r"!\[[^\]]*\]\(", md_now)),
+            **({"under_85pct_budget": True} if raw["estimated_pages"] < 0.85 * args.pages else {}),
+        })
+        res["question_minimum"] = question_requirements(args.draft.parent, args.draft)
         print(json.dumps(res, indent=2))
     elif args.cmd == "condense":
         md = args.draft.read_text(encoding="utf-8")
@@ -4026,9 +4604,19 @@ def main():
             "post_condense_estimate": est,
         }, indent=2))
     elif args.cmd == "build":
+        if args.waive_questions:
+            waive_questions(args.draft.parent, args.waive_questions)
+        gate = question_gate(args.draft.parent, args.draft)
+        if not gate["passed"]:
+            print(json.dumps({"build_refused": True,
+                              "why": "Not enough specific questions were asked and answered. Ask the user the missing "
+                                     "questions (log them with log-question), then build again.",
+                              "question_gate": gate}, indent=2, ensure_ascii=False))
+            sys.exit(2)
         load_style_profile(args.style or (args.draft.parent / "style.json"))
         res = compile_draft_to_docx(args.draft, args.out_docx, args.template, args.lang, args.pages)
-        print(json.dumps(res, indent=2))
+        res["question_gate"] = {k: gate[k] for k in ("status", "answered_total", "required_total", "waiver")}
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "restyle-docx":
         load_style_profile(args.style)
         res = restyle_docx(args.docx, args.out_docx, json.loads(args.spec_json.read_text(encoding="utf-8")), args.dry_run)
@@ -4040,22 +4628,57 @@ def main():
         if not res["all_passed"]:
             sys.exit(1)
     elif args.cmd == "outline":
-        print(json.dumps(outline_draft(args.draft, args.lang, args.paragraphs), indent=2, ensure_ascii=False))
+        res = outline_draft(args.draft, args.lang, args.paragraphs)
+        od = res["order_diagnostics"]
+        found = (["order"] if (od["sequence_issues"] or od["overview_sections_late"] or od["forward_reference_count"]) else []) \
+            + (["notes_to_ai"] if res["ai_notes"] else [])
+        record_requirements(args.draft.parent, {"structure_checked": True, "structure_checks_with_findings": found})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "reorder":
         res = reorder_draft(args.draft, json.loads(args.order_json.read_text(encoding="utf-8")), args.dry_run)
         print(json.dumps(res, indent=2, ensure_ascii=False))
         if res.get("errors"):
             sys.exit(1)
     elif args.cmd == "redundancy":
-        print(json.dumps(find_redundancy(args.draft, args.lang, args.min_similarity), indent=2, ensure_ascii=False))
+        res = find_redundancy(args.draft, args.lang, args.min_similarity)
+        record_requirements(args.draft.parent, {"structure_checked": True,
+                                                "structure_checks_with_findings": ["repeats"] if res["total_findings"] else []})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "math-scan":
         print(json.dumps(math_scan(args.draft, args.apply), indent=2, ensure_ascii=False))
     elif args.cmd == "transcribe-check":
         swaps = json.loads(args.swaps_json.read_text(encoding="utf-8"))
-        print(json.dumps(transcribe_check(args.draft, swaps, args.lang, args.pages, args.apply), indent=2, ensure_ascii=False))
+        res = transcribe_check(args.draft, swaps, args.lang, args.pages, args.apply, args.floor_pt)
+        record_requirements(args.draft.parent, {"doubts": [f"{r['image']}: {u}" for r in res["swaps"] for u in r.get("uncertain", [])]})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "trim-images":
         print(json.dumps(trim_images(args.draft, args.only, args.tolerance, args.pad, args.min_saving, args.apply,
                                      args.lang, args.pages), indent=2, ensure_ascii=False))
+    elif args.cmd == "image-check":
+        plan = json.loads(args.plan_json.read_text(encoding="utf-8")) if args.plan_json else None
+        res = image_check(args.draft, plan, args.floor_pt, args.lang, args.pages, args.apply, args.only)
+        record_requirements(args.draft.parent, {"image_check_done": True, "flagged_images": res["flagged_images"],
+                                                "images_in_draft": res["images_checked"]})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "split-image":
+        specs = json.loads(args.spec_json.read_text(encoding="utf-8"))
+        res = split_image(args.draft, specs if isinstance(specs, list) else [specs], args.lang, args.pages,
+                          args.floor_pt, args.apply)
+        record_requirements(args.draft.parent, {"doubts": [f"{r['image']}: {u}" for r in res["splits"] for u in r.get("uncertain", [])]})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "log-question":
+        if args.qid:
+            res = log_question(args.work_dir, qid=args.qid, answer=args.answer)
+        else:
+            res = log_question(args.work_dir, args.part, args.question, args.about)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if "error" in res:
+            sys.exit(1)
+    elif args.cmd == "question-gate":
+        res = question_gate(args.draft.parent, args.draft)
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+        if not res["passed"]:
+            sys.exit(2)
     elif args.cmd == "render":
         res = render_page_fit(args.docx, args.pages)
         print(json.dumps(res, indent=2))

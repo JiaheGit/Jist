@@ -1,6 +1,6 @@
 ---
 name: exam-cheatsheet
-description: Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory.
+description: Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Asks the user specific questions at every decision (a question gate blocks the build until enough are answered). Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, picture readability (text in pictures measured, pictures typed out, split or sized to the smallest readable width), native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory.
 ---
 
 # Exam Cheat Sheet Universal Builder (`exam-cheatsheet`)
@@ -10,6 +10,65 @@ You are an interactive study partner and OpenXML typesetting engine that turns a
 Making a cheat sheet is a **learning and review process**. Never silently delete concepts, invent cryptic abbreviations, or jump straight to the final `.docx` without the user's participation. Automate the tedious Word formatting, image wrapping and line packing; keep the user in control of the page budget (`1`, `2`, `3`… A4 pages), content pruning and Level-2 abbreviations.
 
 > **Work from the user's material, not from the examples.** The examples below are deliberately drawn from several subjects to illustrate *patterns*. Never import terms, abbreviations or section names from an example into the user's sheet.
+
+---
+
+## Questioning Rules (HARD GATE: `build` refuses to run without them)
+
+The user learns by deciding. A sheet built on your guesses is your sheet, not theirs, and users have rejected sheets from agents that "proceeded with sensible defaults" and asked nothing. The engine counts the questions you asked and the user answered, and **`build` exits with an error and writes no file until the minimum is met.**
+
+### 1. You MUST ask (never decide alone) when
+- **Content:** removing, merging or shortening a concept, example, picture or section; choosing between two repeated versions; moving sections; a note to the AI that is not 100% clear; any character, number or symbol in a picture you cannot read with certainty; a term or abbreviation you do not recognise.
+- **Style:** the highlight choices of the first rewrite batch (the orange concept list and the underlined phrases); any colour, font or layout change beyond the defaults; the size or replacement of every flagged picture; every Level-2 abbreviation.
+- **Budget:** the page count, every cut, adding content when under budget.
+- **You are about to write** "I assumed", "I chose", "by default", "for now", "probably", "likely", "should be fine", "I went with". Each of these is a question you did not ask. Ask it instead.
+
+### 2. Forbidden. Each of these fails the task
+1. Proceeding with defaults "to save time", or because the user seems busy or said "go ahead" earlier for a different step. Approval covers only what was asked.
+2. Rubber-stamp questions: "Is this OK?", "Shall I proceed?", "Any changes?", "Does this look good?", "可以吗？". The gate rejects them, even at the end of a longer message.
+3. Bundling decisions into one yes/no ("Apply all 12 changes?"). One decision per question. You may send several numbered questions in one message.
+4. Answering your own question, or treating silence as a yes. If the user skips a question, ask it again.
+5. Logging a question you did not ask, or an answer the user did not give. The answer field holds the user's own words.
+6. Stating a guess as a fact, e.g. typing an unclear digit without listing it as a doubt.
+7. Acting first and asking afterwards ("I removed X, hope that's OK").
+8. Skipping a checkpoint because the result "looked fine", or because a part needs "only" one question.
+9. Building with `--waive-questions` unless the user said, in this conversation, that they do not want to be asked. Quote their exact words.
+
+### 3. How to ask a question that counts
+- Name the exact object (section title, picture path, term), give **2–4 options**, mark your recommendation, and state what each option costs (lines, printed size).
+- Good: "Picture `assets/reg_output.png` prints its text at 2.8 pt, which is unreadable. (a) type the coefficient table, +1 line; (b) enlarge it to 90% of the column, +6 lines; (c) crop it to the 3 coefficient rows, +2 lines. I recommend (a). Which one?"
+- Bad: "I'll handle the images, OK?" / "Here is batch 1. Looks good?"
+- Use your agent's question tool if it has one (e.g. `AskUserQuestion` in Claude Code); otherwise a numbered list in chat. Then **stop and wait**.
+
+### 4. Log every question and every answer
+```bash
+python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --part C --about "assets/reg_output.png" --question "<the question exactly as asked>"
+# → {"logged": {"id": "q7", ...}}   … after the user replies:
+python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answer "<the user's reply, in their words>"
+```
+- `--part`: **A** structure (order, repeats, notes to the AI) · **B** rewriting & highlighting batches · **C** flagged pictures · **D** page budget · **E** doubts.
+- `--about` is required for C (the picture path) and E (the picture path or the doubt text), because every flagged picture and every doubt needs its own answered question.
+
+### 5. The minimum (computed by the engine, never lowered)
+| Part | What it covers | Minimum answered questions |
+| :--- | :--- | :--- |
+| **A** | Structure: order, repeats, notes to the AI | 1 per check with findings (`outline` order issues, `outline` notes to the AI, `redundancy` repeats), **at least 2** |
+| **B** | Rewriting & highlighting, shown in batches of up to 4 sections | sections ÷ 4 rounded up, **at least 2** (a section = a heading at the draft's top heading level) |
+| **C** | Flagged pictures (`image-check`) | **1 per flagged picture**, each logged with `--about <picture>` |
+| **D** | Page budget | 1 (page count) + 1 per 8 abbreviation candidates (at least 1) + 1 per 20 lines over budget + 1 if under 85% of the budget |
+| **E** | Doubts (`"uncertain"` entries in `transcribe-check` / `split-image`, and any other doubt you log) | **1 per doubt**, no upper limit |
+| **Total** | | A+B+C+D+E, **at least 8** |
+
+**Worked example.** Statistics notes with 10 sections and 8 pictures, target 1 page, estimated 1.4 pages (125 lines over), 15 abbreviation candidates. `outline` finds reverse lecture order and an unclear note to the AI; `redundancy` finds the CLT explained twice → **A = 3**. 10 ÷ 4 → **B = 3**. `image-check` flags 6 pictures → **C = 6**. 1 + ⌈15/8⌉ + ⌈125/20⌉ = 1 + 2 + 7 → **D = 10**. Two characters you could not read → **E = 2**. **Minimum = 24.** If the same notes already fit on 1 page, D = 3 and the minimum is 17.
+
+- The numbers come from a ledger (`<work_dir>/question_requirements.json`) that `outline`, `redundancy`, `image-check`, `estimate`, `transcribe-check` and `split-image` update. Values only grow: fixing an overflow or a picture does not remove the questions it needed.
+- `estimate` prints the current minimum under `question_minimum`. Check progress at any time:
+  ```bash
+  python3 "<skill_dir>/scripts/build.py" question-gate "<work_dir>/draft.md"
+  ```
+  It lists `required`, `answered`, every `shortfall` and the `rejected_questions` with the reason (no answer, rubber stamp, not a question, duplicate).
+- **The minimum is a floor, not a target.** Ask whenever you are unsure, even if the count is already met.
+- The gate also refuses when a phase was skipped: `estimate` not run, `outline`/`redundancy` not run, or a draft with pictures and no `image-check`.
 
 ---
 
@@ -61,7 +120,8 @@ The scheme above (black body, blue `#215E99` headers, blue underline key phrases
 
 ### Highlight-only mode (the sheet is already written)
 When the user says the content is final ("skip content modification", "only highlight / adjust colour"), the sheet is a finished `.docx`, often with its own fonts and banners:
-- Do **not** run the content phases (1.5, 1.6 B, 2, 3) and do **not** rebuild from `draft.md`; a rebuild replaces the user's fonts and layout.
+- Do **not** run the content phases (1.5, 1.6 B, 1.7, 2, 3) and do **not** rebuild from `draft.md`; a rebuild replaces the user's fonts and layout.
+- The Questioning Rules still apply: ask about the highlight list section by section (specific phrases and roles), and about every colour you are unsure of.
 - Read it with `extract-docx` (the `draft.md` shows current highlights), decide highlights with rules 2–3, and apply them in place with `restyle-docx`. Never change a character.
   ```bash
   python3 "<skill_dir>/scripts/build.py" restyle-docx "<sheet.docx>" --spec-json "<work_dir>/restyle.json" -o "<pwd>/<sheet> highlighted.docx" [--style "<work_dir>/style.json"] [--dry-run]
@@ -94,11 +154,14 @@ When the user says the content is final ("skip content modification", "only high
 Do these steps in order. **STOP** means: send the user your findings and wait for their answer before the next step. If the user says the content is final and only wants highlighting or colours changed, use **Highlight-only mode** (above) instead.
 
 1. **Ingest** the input into `draft.md` (Phase 1).
-2. **Structure review**: AI notes, order, repeats, formula pictures, screenshot margins (Phase 1.5). **STOP.**
-3. **Restyle & compress the wording** section by section (Phase 1.6). The engine does NOT do this for you. **STOP** after each batch of sections.
-4. **Estimate** length and ask for the page count, abbreviations and cuts (Phase 2). **STOP.**
-5. **Condense** with only what the user approved (Phase 3).
-6. **Build & verify** the `.docx` (Phase 4), then report.
+2. **Structure review**: AI notes, order, repeats, pasted LaTeX (Phase 1.5). **STOP** and ask (Part A).
+3. **Restyle & compress the wording** section by section (Phase 1.6). The engine does NOT do this for you. **STOP** after each batch of up to 4 sections and ask (Part B).
+4. **Pictures**: trim, measure, then type / split / resize each flagged picture (Phase 1.7). **STOP** and ask, one question per flagged picture (Part C) and per doubt (Part E).
+5. **Estimate** length and ask for the page count, abbreviations and cuts (Phase 2). **STOP** and ask (Part D).
+6. **Condense** with only what the user approved (Phase 3).
+7. **Build & verify** the `.docx` (Phase 4), then report. `build` refuses until `question-gate` passes.
+
+Log every question and answer with `log-question` as you go (see Questioning Rules); never batch the logging at the end from memory.
 
 ---
 
@@ -168,17 +231,7 @@ Run these checks and discuss the findings with the user in one message, grouped 
    python3 "<skill_dir>/scripts/build.py" redundancy "<work_dir>/draft.md"
    ```
    It reports `near_duplicate_paragraphs` (`identical` / `contained` / `overlapping`, with `lines_saved_if_shorter_removed`), `terms_defined_more_than_once`, `repeated_formulas` and `repeated_images`. These are candidates, not verdicts: show each pair with both previews and offer *keep A*, *keep B*, *merge into one* or *keep both* (a repeat across sections may be deliberate). Never delete a repeat without the user's answer.
-4. **Formula & table pictures → typed.** Look at every image (your image-viewing tool). For a picture that is only a formula or a plain table, write its typed version: `$LaTeX$` for formulas, a Markdown table for tables. Keep charts, diagrams, annotated screenshots and anything you cannot transcribe with certainty as pictures. Then measure:
-   ```bash
-   python3 "<skill_dir>/scripts/build.py" transcribe-check "<work_dir>/draft.md" --swaps-json "<work_dir>/swaps.json"
-   ```
-   `swaps.json`: `[{"image": "assets/f3.png", "text": "$z = \\frac{\\bar{x}-\\mu}{\\sigma/\\sqrt{n}}$"}, {"image": "assets/t1.png", "text": "| a | b |\n| --- | --- |\n| 1 | 2 |"}]`. Each swap gets `lines_saved` and `decision` (`use_text` only if it saves space; `keep_picture` otherwise; a side-float picture often costs no lines because text wraps beside it). Show the user each transcription next to the decision so they can check it against the picture; after approval re-run with `--apply` (or `"force": true` for a swap they want even without saving). The image file stays in `assets/` and a `<!-- transcribed-from: … -->` line marks the spot.
-5. **Blank margins in screenshots.** Crop them; the content keeps its printed size, so only the empty space is saved:
-   ```bash
-   python3 "<skill_dir>/scripts/build.py" trim-images "<work_dir>/draft.md"            # report only
-   python3 "<skill_dir>/scripts/build.py" trim-images "<work_dir>/draft.md" --apply    # write
-   ```
-   The report lists each image's `original_px` → `trimmed_px`, `area_saved_pct` and the sheet `lines_saved`. The background is taken from the image corners (white, a solid UI colour, or transparency); `--tolerance` (default 10) absorbs JPEG noise, `--pad` keeps a few pixels of margin, `--only name` limits it to some images. Look at a trimmed image if the corners might not be background (e.g. a photo or a chart whose frame touches the edge). Originals go to `assets/_untrimmed/`; JPEGs are converted to PNG with macOS `sips` (elsewhere they are skipped). Trimming is routine and lossless, so it can be applied with a one-line mention unless the user asked to approve every change.
+4. **Pictures** are handled in Phase 1.7 (typing, splitting, readable size).
    - If the user pasted LaTeX (from an AI chat) as plain text, run `math-scan "<work_dir>/draft.md"` and, after checking the `findings`, `math-scan … --apply` to wrap it in `$…$`. Fix any `unknown_latex_commands`.
 
 ---
@@ -201,7 +254,7 @@ The engine only deletes a fixed list of filler phrases ("it is important to note
 5. Shorten only common words yourself ("operation" → "op", "maximum" → "max"). A subject-specific abbreviation is a Level-2 abbreviation: propose it in Phase 2, do not apply it.
 6. Never drop a concept here. Removing content is pruning (Phase 3) and needs the user's approval.
 
-**C. Show and get approval.** For each section (or batch of 3–5 short sections) show *before → after*, and run `estimate` on the draft before and after to report the lines saved. Apply only what the user approves. If the user says "do all sections without asking", apply them, then list what you changed.
+**C. Show and get approval (Part B questions).** Work in batches of up to 4 sections. For each batch show *before → after*, run `estimate` before and after to report the lines saved, and ask at least one specific question about the batch (e.g. "Batch 2: keep ***CLT*** orange and underline ++σ/√n++, or underline ++n ≥ 30++ instead?"). The first batch must also ask the user to approve the list of orange concepts and underlined phrases. Apply only what the user approves. If the user says "do all sections without asking", apply them, list what you changed, and note that this does not waive the other parts unless they said so for the whole sheet.
 
 **Worked examples**
 
@@ -228,6 +281,98 @@ After:
 
 ---
 
+### Phase 1.7: Pictures: type what can be typed, keep the rest readable (MANDATORY when the draft has pictures)
+**Goal:** every picture on the sheet is either replaced by typed text, or kept at the **smallest size at which its smallest essential text still prints at or above the readable floor**. A picture shrunk until its text cannot be read saves nothing. It is wasted space.
+
+**Readable floor:** **4.5 pt** for English, **5 pt** for Chinese (the sheet body is 6 pt / 5 pt). These are starting values. If the user did a print test and named their own limit, pass it with `--floor-pt` everywhere below.
+
+**How the engine measures the text in a picture** (`scripts/image_text.py`): it marks the pixels that differ from the background, removes thin straight lines (axes, grid lines, table borders, fraction bars), cuts the picture at blank rows and gaps into text lines, and measures each line's ink height (top of the tallest letter to the bottom of the lowest one). Printed font size = ink height ÷ 0.95 × printed width ÷ picture width. Checked on rendered Arial, Times, Georgia and Songti: within about ±5% for normal text. Lines of only digits or capitals read about 25% small, so those pictures come out a little larger than needed (safe).
+
+Work through these steps in order, and ask as you go (Part C: one question per flagged picture; Part E: one per doubt).
+
+**Step 0. Crop blank margins.** The content keeps its printed size; only empty space goes:
+```bash
+python3 "<skill_dir>/scripts/build.py" trim-images "<work_dir>/draft.md"            # report only
+python3 "<skill_dir>/scripts/build.py" trim-images "<work_dir>/draft.md" --apply    # write
+```
+The report lists each image's `original_px` → `trimmed_px`, `area_saved_pct` and the sheet `lines_saved`. The background comes from the corners; `--tolerance` (default 10) absorbs JPEG noise, `--pad` keeps a margin, `--only name` limits it. Originals go to `assets/_untrimmed/`. Trimming is lossless, so apply it with a one-line mention unless the user asked to approve every change.
+
+**Step 1. Measure and flag every picture.**
+```bash
+python3 "<skill_dir>/scripts/build.py" image-check "<work_dir>/draft.md" [--plan-json "<work_dir>/picture_plan.json"] [--floor-pt 4.5]
+```
+For each picture it reports `printed_text_pt` (the size its text prints at now), `readable_width_pct_of_column` (the narrowest readable width), `text_pt_at_full_column`, `lines_change_if_resized`, `kind_guess`, `separable_text`, `flags` and a `next_step`. A picture is **flagged** if it meets any of these:
+
+| Flag | Criterion | Question it raises |
+| :--- | :--- | :--- |
+| `1_mostly_text` | ≥ 80% of the ink is text lines and there is no large drawing (formula, table, slide of text) | Type it out instead? |
+| `2_separable_text` | A title, caption, note or source line above/below the drawing, set off by at least one line of blank space | Split off that text and type it, keep the drawing? |
+| `3_unreadable` | Its smallest essential text prints below the floor now | Enlarge, crop, type it, or accept it small? |
+| `4_cannot_fit_column` | Below the floor even at the full column width (6.8 cm) | Crop to the needed part, type it, or drop it? |
+| `5_bigger_than_needed` | Text ≥ 25% above the floor and shrinking saves ≥ 1 line | Shrink to X% to save N lines? |
+
+Pictures with no text (`no text`), and readable pictures that are not oversized and have no separable text, are not flagged.
+
+**Step 1b. Check the measurement by looking (MANDATORY).** Open every picture with your image-viewing tool (e.g. `Read`). The measurement cannot see everything:
+- Is `smallest_text_used_px` the smallest text **the student must read**? Slide numbers, footers, watermarks and source credits do not count. They appear under `smaller_text_ignored` or should be cropped off.
+- Pictures listed in `check_by_looking` (low confidence: text inside boxes or grids, few lines, many sizes) need your judgement every time.
+- If the measurement is wrong, write `picture_plan.json` and re-run Step 1:
+  ```json
+  {"assets/reg_output.png": {"text_px": 11},
+   "assets/ship_photo.png": {"no_text_to_read": true},
+   "assets/flow.png": {"flag": "box labels are tiny but were not measured"}}
+  ```
+  `text_px` = ink height in pixels of one line of the smallest essential text (from the top of its tallest letter to the bottom of its lowest one; the report gives the picture's pixel size and example boxes `[left, top, right, bottom]` for each measured size to compare with). `no_text_to_read` = a photo or decoration. `flag` adds a flag you found by looking. You may add flags; **never remove a flag the engine raised without asking the user.**
+
+**Step 2. For each flagged picture, take the first option that works, in this order:**
+
+**2a. Mostly text (`1_mostly_text`) → type it out.** Write the typed version: `$LaTeX$` for a formula, a Markdown table for a table, note-style text (Phase 1.6 rules) for plain text. List every character you are not sure of under `"uncertain"`; never guess silently.
+```bash
+python3 "<skill_dir>/scripts/build.py" transcribe-check "<work_dir>/draft.md" --swaps-json "<work_dir>/swaps.json"
+```
+```json
+[{"image": "assets/f3.png", "text": "$z = \\frac{\\bar{x}-\\mu}{\\sigma/\\sqrt{n}}$", "uncertain": ["denominator: σ/√n or s/√n"]},
+ {"image": "assets/t1.png", "text": "| Test | Use |\n| --- | --- |\n| t | small n |"},
+ {"image": "assets/slide4.png", "text": "***Power*** = 1 − β; ++grows with n++ and effect size."}]
+```
+Each swap gets a `decision`:
+- `use_text`: typed text saves lines; or the picture is unreadable and typed text costs no more than the picture **at a readable size**; or the picture cannot be readable in one column at all.
+- `keep_picture`: the picture is readable and costs fewer lines.
+- `ask_user`: the picture is unreadable now and making it readable costs fewer lines than typing. Give the user both numbers.
+
+Show the user each transcription next to the picture (Part C question, `--about <picture>`) and ask about every `uncertain` entry (Part E question, `--about <picture>`). Then add `"confirmed": true` to the swaps the user checked (or `"force": true` for one they want typed even if it costs lines) and run again with `--apply`. Swaps with unconfirmed doubts are never applied. The image file stays in `assets/`, and a `<!-- transcribed-from: … -->` line marks the spot.
+
+**2b. Drawing with a title/caption (`2_separable_text`) → split it.** Text **outside** the drawing (title, caption, notes, source) becomes typed text. Text **inside** the plot (axis labels, tick values, data labels, labels on arrows) stays in the picture, because its position carries meaning. Use the boxes from `separable_text`, or your own boxes in picture pixels (`[left, top, right, bottom]`) after looking:
+```bash
+python3 "<skill_dir>/scripts/build.py" split-image "<work_dir>/draft.md" --spec-json "<work_dir>/split.json"           # report
+python3 "<skill_dir>/scripts/build.py" split-image "<work_dir>/draft.md" --spec-json "<work_dir>/split.json" --apply   # after approval
+```
+```json
+[{"image": "assets/demand.png",
+  "pieces": [{"box": [0, 0, 800, 55], "text": "***Demand vs. Price***"},
+             {"box": [0, 55, 800, 538], "size": "fit"},
+             {"box": [0, 538, 800, 600], "text": "Fig 3: demand falls as price rises."}],
+  "uncertain": []}]
+```
+- A piece with `"text"` becomes typed text: a piece above the drawing goes before it, a piece below goes after it.
+- A piece without `"text"` stays a picture (`assets/<name>__partN.png`). `"size": "fit"` sizes it on its own to the narrowest readable width (or keeps the original scale if it has no text). `"same"` keeps the original scale. A spec such as `"right-35"` sets it directly.
+- The report gives `lines_saved` and, per drawing piece, its readable width and a `warning` if it stays unreadable even at full width. The original picture stays in `assets/`, and a `<!-- split-from: … -->` line marks the spot.
+- To keep only part of a picture (crop to the needed part), give a single piece without `"text"`.
+
+**2c. Still unreadable (`3_unreadable`) → enlarge to the readable width**, or **too large (`5_bigger_than_needed`) → shrink to it.** Each needs the user's yes (Part C); then apply only to the pictures they approved:
+```bash
+python3 "<skill_dir>/scripts/build.py" image-check "<work_dir>/draft.md" --apply --only reg_output.png scatter.png
+```
+The tag is rewritten to the exact readable width (5% above the floor) with the same aspect and side; a full-width picture that becomes narrower than 75% of the column turns into a right-hand float so text can wrap beside it. `draft.pre-image-check.md` is kept.
+
+**2d. Cannot be readable in one column (`4_cannot_fit_column`).** Offer: crop to the needed part (2b with one piece), type it (2a), drop it, or keep it small knowingly. Never pick one yourself.
+
+**Step 3. Re-run `image-check`** and report to the user: no `3_unreadable` or `4_cannot_fit_column` left except the ones they chose to keep small (say which).
+
+**Worked example.** `assets/reg_output.png` (1280 × 720 px, regression printout, smallest text 14 px of ink) at `#right-40` (77 pt wide) prints at 14 ÷ 0.95 × 77 ÷ 1280 = 0.9 pt → flags `1_mostly_text`, `4_cannot_fit_column` (2.2 pt even at the full 192.5 pt column). Step 2a: type the coefficient table (4 rows); `transcribe-check` says `use_text` because the picture cannot be readable in a column; the digit in "0.0?1" is listed as `uncertain`. Ask: Part C "type the table (+1 line), crop to the coefficient block (+3 lines), or drop it?" and Part E "is the p-value 0.031 or 0.081?" Apply with `"confirmed": true` after both answers.
+
+---
+
 ### Phase 2: Two-Stage Length & Style Evaluation
 ```bash
 python3 "<skill_dir>/scripts/build.py" estimate "<work_dir>/draft.md" --pages <target_pages>
@@ -235,7 +380,7 @@ python3 "<skill_dir>/scripts/build.py" estimate "<work_dir>/draft.md" --pages <t
 Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, too much orange, generic labels in orange, title colour in body text, unwrapped LaTeX) before going on. There is no warning for too little highlighting. `math` shows formula count, `tall_formulas` and `lines_saved_if_compacted`.
 
 #### MANDATORY INTERACTIVE CHECKPOINT: stop and ask before condensing or building
-Unless the user explicitly asked for a non-interactive run, STOP after `estimate` and ask:
+`estimate` prints `question_minimum`; Part D needs 1 (page count) + 1 per 8 abbreviation candidates + 1 per 20 lines over budget (+1 if under 85%). Ask one question per cut block (about 20 lines each), naming the block and its line cost. STOP after `estimate` and ask:
 1. **Target page count.** Show raw length, Pass-1 length and length after candidate abbreviations, with status (`FIT` ≤ 0.988 × target, `TIGHT_FIT` up to 1.000 × target, `OVERFLOW` above). One A4 page is the minimum unit.
 2. **Which abbreviations to approve.** Show `tier2_abbreviation_candidates`. Candidates marked `"source": "defined_in_draft"` come from the user's own `Full Term (ABBR)` definitions. `"default_list"` ones come from a small built-in list.
 3. **What to trim or compact** when the result is `TIGHT_FIT` / `OVERFLOW`: name specific low-yield blocks, tables or images.
@@ -265,6 +410,7 @@ Unless the user explicitly asked for a non-interactive run, STOP after `estimate
    python3 "<skill_dir>/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<CheatSheet_Name>.docx" --lang auto --pages <target_pages>
    ```
    `build` compiles the draft exactly as approved and never restyles it. It reports `missing_images` if any image file was not found.
+   - **Question gate.** `build` first runs `question-gate`. If too few questions were answered it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. Do not work around it: ask the missing questions, log them, build again. Only if the user told you in this conversation not to be asked, add `--waive-questions "<their exact words>"`; the waiver is stored in `questions.json` and the build output shows `"status": "waived"`.
 2. Verify:
    ```bash
    python3 "<skill_dir>/scripts/build.py" verify "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>
@@ -274,4 +420,4 @@ Unless the user explicitly asked for a non-interactive run, STOP after `estimate
    - Do not run `--render` / `render` without the user's explicit agreement at that moment: it drives the user's Microsoft Word and can interrupt their work.
    - `all_passed` covers structural checks only: valid OpenXML, landscape, 4 columns, image/table bounds, page fit. Style heuristics are in `style_warnings` (`highlighting_selective`, `orange_bound_with_italic`, `bullet_ratio_within_limit`, `no_raw_latex_text`) with details in `highlight.warnings`; pass them on as suggestions, not failures. Pass `--style <work_dir>/style.json` when the user has overrides.
    - If the sheet overflows, go back to Phase 3 with the measured overflow (`spare_lines_approx`) and ask what to trim.
-3. Report pages, last-column fill, images, tables, any style warnings, and a clickable `file://` link.
+3. Report pages, last-column fill, images, tables, any style warnings, pictures the user chose to keep below the readable floor, the question count (`question_gate.answered_total` / `required_total`), and a clickable `file://` link.

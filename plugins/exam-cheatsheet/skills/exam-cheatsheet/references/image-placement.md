@@ -1,5 +1,7 @@
 # Image Handling Across All 3 Input Modes (`image-placement.md`)
 
+The step-by-step picture workflow (trim → measure → type / split / resize → re-check, with the questions to ask) is Phase 1.7 in `SKILL.md`. This file explains how each tool works.
+
 ## Situation 1: Rough Word Document (`extract-docx`)
 - Extracts `<w:drawing>` elements from each `<w:p>` in `word/document.xml`.
 - Also finds drawings wrapped in `mc:AlternateContent`; externally linked images are skipped.
@@ -32,9 +34,24 @@
 - The tag is rescaled so the content prints at the same size: `#right-40` → `#right-21` when 47% of the width was blank, `#full` → `#w44`, explicit `cx`/`cy` scaled (right-aligned anchors stay right-aligned). `#inline` follows the pixel width by itself.
 - Report first, `--apply` to write; originals in `assets/_untrimmed/`, draft backup `draft.pre-trim.md`. Images with < 5% blank area are left alone.
 
-## Formula & Table Pictures → Typed Text (`transcribe-check`)
-- A picture that is only a formula or a plain table can usually be typed instead: `$LaTeX$` (a native Word equation) or a Markdown table. Charts, diagrams, annotated screenshots and anything that cannot be transcribed with certainty stay pictures.
-- Typing is not always shorter: a side float costs few lines because text wraps beside it, while a typed tall formula or a long table may cost more. `transcribe-check` estimates the whole draft with and without each swap and only recommends `use_text` when lines are saved.
+## Readable Size (`image-check`)
+- A picture is only worth its space if its text can be read on paper. The floor is **4.5 pt** (English) / **5 pt** (Chinese) printed font size; `--floor-pt` changes it.
+- `scripts/image_text.py` finds the text lines in a picture (ink vs. background, thin straight lines removed, XY-cut at blank rows/gaps) and measures their ink height. Printed size = ink height ÷ 0.95 × printed width ÷ picture width; the narrowest readable width = floor × picture width × 0.95 ÷ ink height (+5% margin).
+- The smallest **essential** text decides: the smallest size that occurs on ≥ 2 lines and ≥ 15% of lines (or ≥ 3 lines), so a lone slide number or subscript does not. The agent checks by looking and can override with `text_px`.
+- Five flags (`1_mostly_text`, `2_separable_text`, `3_unreadable`, `4_cannot_fit_column`, `5_bigger_than_needed`) mark pictures that need the user's decision; each needs its own answered question (Part C of the question gate).
+- `--apply --only <pictures>` rewrites the approved tags to the readable width, same aspect and side. When a shorthand spec's height cap would stop it, explicit `anchor:`/`inline:` sizes are written (the shorthand flag is kept, so pairing and anti-pinch still apply). A full-width picture shrunk below 75% of the column becomes a right-hand float.
+- Limits: text inside boxes or grids may merge with the borders, many sizes or few lines lower the confidence (`check_by_looking`), rotated text is not measured, photos (`kind_guess: photo`) are only measured when they hold several text lines.
+
+## Splitting Text off a Drawing (`split-image`)
+- Text **outside** the drawing (title, caption, notes, source) is cut off and typed; text **inside** the plot (axis labels, tick values, data labels) stays, because its position carries meaning.
+- `image-check` proposes the cut as `separable_text` boxes: text bands above/below the drawing made of running words (not far-apart tick labels) and set off by at least ~one line of blank space.
+- Each drawing piece is saved as `assets/<name>__partN.png` and sized on its own (`"size": "fit"` = narrowest readable width). Typed pieces go before the drawing (from above) or after it (from below). Pieces with unconfirmed `"uncertain"` readings are not applied.
+
+## Formula, Table & Text Pictures → Typed Text (`transcribe-check`)
+- A picture that is only a formula, a plain table or plain text can usually be typed instead: `$LaTeX$` (a native Word equation), a Markdown table, or note-style text. Charts, diagrams, annotated screenshots and anything that cannot be transcribed with certainty stay pictures (or are split, above).
+- Typing is not always shorter: a side float costs few lines because text wraps beside it, while a typed tall formula or a long table may cost more. `transcribe-check` estimates the whole draft with and without each swap.
+- If the picture is unreadable at its current size, it is compared with the same picture **at the readable width**, because keeping it unreadable saves nothing: `use_text` when typing costs no more than the readable picture (or the picture cannot be readable in a column at all), `ask_user` when the readable picture is cheaper.
+- Every unsure character goes into `"uncertain"`; such swaps are applied only with `"confirmed": true`, after the user answered the doubt (Part E).
 - With `--apply`, the approved swaps are written, `draft.pre-transcribe.md` is kept, the image file stays in `assets/`, and `<!-- transcribed-from: assets/x.png -->` marks the spot so the picture can be restored.
 - Placement: a picture alone on its line is replaced by the text; a picture leading a paragraph is replaced in place by a formula, or followed by a table on its own lines.
 

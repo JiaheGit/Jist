@@ -19,6 +19,8 @@ A cross-agent skill package for **Claude Code**, **Antigravity**, and **Codex** 
 - **Formulas as native Word equations**: `$LaTeX$` in the draft becomes an editable Word equation; formula pictures and LaTeX pasted from AI chats (`math-scan`) are converted, tall formulas are measured, and a compact `a/b` form is offered when space is tight. Word equations in rough drafts survive `extract-docx`.
 - **Structure & content review**: `outline` (section map, out-of-order Week/Lecture numbers, late overview sections, terms used before their definition, and the user's `#`/`##` notes to the AI typed in Word), `reorder` (moves sections/paragraphs by id, content checked unchanged), `redundancy` (near-duplicate paragraphs, terms defined twice, repeated formulas/images) and `transcribe-check` (formula/table picture vs typed version, in sheet lines). Findings are discussed with the user before anything changes.
 - **Highlight-only restyle**: `restyle-docx` changes highlights on a finished `.docx` in place (paint titles, clear or mark phrases) without touching text, fonts or layout; `verify` warns on over-highlighting, and a `style.json` holds the user's colour overrides.
+- **Picture readability**: `image-check` measures the text inside every picture and the font size it will print at, flags pictures that are mostly text, have a separable title/caption, are unreadable, cannot be readable in one column, or are bigger than needed, and resizes approved pictures to the narrowest readable width (4.5 pt EN / 5 pt CN floor). `split-image` cuts a title/caption off a drawing and types it; `transcribe-check` compares typed text with the picture at a readable size.
+- **Question gate**: the agent must ask specific questions (structure, rewrite batches, each flagged picture, page budget, each doubt) and log the user's answers (`log-question`); `build` refuses to write the sheet until the computed minimum is met (`question-gate`), unless the user explicitly waived questions.
 - **Screenshot margin trimming**: `trim-images` crops blank borders (white, solid colour, transparent; JPEG via macOS `sips`) and rescales the tags so content keeps its printed size; originals are kept.
 - **Real Page-Fit Check (opt-in)**: on macOS with Microsoft Word, `verify --render` (or `render`) lays the sheet out in a hidden background Word, without file-access prompts, and reports the real page count, where the last line ends (`filled_pages`) and spare/overflow lines. Elsewhere it falls back to a line model (about ±0.025 pages).
 
@@ -27,7 +29,7 @@ A cross-agent skill package for **Claude Code**, **Antigravity**, and **Codex** 
 python3 tests/run_all_tests.py                            # generic suite runs anywhere
 CHEATSHEET_TEST_RENDER=1 python3 tests/run_all_tests.py   # + line model vs Word calibration (macOS + Word)
 ```
-Situations 1–5 use private course material that is not in the repository and are reported as SKIPPED when it is absent; Situation 6 is self-contained.
+Situations 1–5 use private course material that is not in the repository and are reported as SKIPPED when it is absent; Situations 6–10 are self-contained.
 
 ## Install
 
