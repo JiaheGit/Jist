@@ -64,7 +64,7 @@ python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answe
 | :--- | :--- | :--- |
 | **A** | Structure: order, repeats, notes to the AI | 1 per check with findings (`outline` order issues, `outline` notes to the AI, `redundancy` repeats), **at least 2** |
 | **B** | Rewriting & highlighting, shown in batches of up to 4 sections | sections ÷ 4 rounded up, **at least 2** (a section = a heading at the draft's top heading level) |
-| **C** | Flagged pictures (`image-check`) | **1 per flagged picture**, each logged with `--about <picture>` |
+| **C** | Flagged pictures (`image-check`) | **1 per flagged picture**, each logged with `--about <picture>` (pure-text pictures typed with `"pure_text": true` are not counted) |
 | **D** | Page budget | 1 (page count) + 1 per 8 abbreviation candidates (at least 1) + 1 per 20 lines over budget + 1 if under 85% of the budget |
 | **E** | Doubts (`"uncertain"` entries in `transcribe-check` / `split-image`, and any other doubt you log) | **1 per doubt**, no upper limit |
 | **Total** | | A+B+C+D+E, **at least 8** |
@@ -166,7 +166,7 @@ Do these steps in order. **STOP** means: send the user your findings and wait fo
 1. **Ingest** the input into `draft.md` (Phase 1).
 2. **Structure review**: AI notes, order, repeats, pasted LaTeX (Phase 1.5). **STOP** and ask (Part A).
 3. **Restyle & compress the wording** section by section (Phase 1.6). The engine does NOT do this for you. **STOP** after each batch of up to 4 sections and ask (Part B).
-4. **Pictures**: trim, measure, then type / split / resize each flagged picture (Phase 1.7). **STOP** and ask, one question per flagged picture (Part C) and per doubt (Part E).
+4. **Pictures**: trim, measure, then type / split / resize each flagged picture (Phase 1.7). **STOP** and ask, one question per flagged picture (Part C; pure-text pictures are typed without asking) and per doubt (Part E).
 5. **Estimate** length and ask for the page count, abbreviations and cuts (Phase 2). **STOP** and ask (Part D).
 6. **Condense** with only what the user approved (Phase 3).
 7. **Build & verify** the `.docx` (Phase 4), then report. `build` refuses until `question-gate` passes.
@@ -299,7 +299,7 @@ After:
 
 **How the engine measures the text in a picture** (`scripts/image_text.py`): it marks the pixels that differ from the background, removes thin straight lines (axes, grid lines, table borders, fraction bars), cuts the picture at blank rows and gaps into text lines, and measures each line's ink height (top of the tallest letter to the bottom of the lowest one). Printed font size = ink height ÷ 0.95 × printed width ÷ picture width. Checked on rendered Arial, Times, Georgia and Songti: within about ±5% for normal text. Lines of only digits or capitals read about 25% small, so those pictures come out a little larger than needed (safe).
 
-Work through these steps in order, and ask as you go (Part C: one question per flagged picture; Part E: one per doubt).
+Work through these steps in order, and ask as you go (Part C: one question per flagged picture, except pure-text pictures, which are typed without asking; Part E: one per doubt).
 
 **Step 0. Crop blank margins.** The content keeps its printed size; only empty space goes:
 ```bash
@@ -337,7 +337,9 @@ Pictures with no text (`no text`), and readable pictures that are not oversized 
 
 **Step 2. For each flagged picture, take the first option that works, in this order:**
 
-**2a. Mostly text (`1_mostly_text`) → type it out.** Write the typed version: `$LaTeX$` for a formula, a Markdown table for a table, note-style text (Phase 1.6 rules) for plain text. List every character you are not sure of under `"uncertain"`; never guess silently.
+**2a. Mostly text (`1_mostly_text`) → type it out.** **Pure-text pictures are typed without asking.** If, after looking, the picture holds only text, a formula/expression or code (no chart, diagram, arrows, highlighting or layout that carries meaning), add `"pure_text": true` to its swap: it is always typed (whatever the line cost), applied in the same `--apply` run, and needs no Part C question. Tell the user afterwards which pictures you typed (the image stays in `assets/`, so any can be restored). Characters you cannot read still go under `"uncertain"` and are asked (Part E). Code is typed line by line as plain text.
+
+Write the typed version: `$LaTeX$` for a formula, a Markdown table for a table, note-style text (Phase 1.6 rules) for plain text. List every character you are not sure of under `"uncertain"`; never guess silently.
 ```bash
 python3 "<skill_dir>/scripts/build.py" transcribe-check "<work_dir>/draft.md" --swaps-json "<work_dir>/swaps.json"
 ```
@@ -351,7 +353,7 @@ Each swap gets a `decision`:
 - `keep_picture`: the picture is readable and costs fewer lines.
 - `ask_user`: the picture is unreadable now and making it readable costs fewer lines than typing. Give the user both numbers.
 
-Show the user each transcription next to the picture (Part C question, `--about <picture>`) and ask about every `uncertain` entry (Part E question, `--about <picture>`), each with `locate --image <picture> --box <the unclear spot>` so the user sees exactly which character you mean. Then add `"confirmed": true` to the swaps the user checked (or `"force": true` for one they want typed even if it costs lines) and run again with `--apply`. Swaps with unconfirmed doubts are never applied. The image file stays in `assets/`, and a `<!-- transcribed-from: … -->` line marks the spot.
+For swaps without `pure_text`: show the user each transcription next to the picture (Part C question, `--about <picture>`) and ask about every `uncertain` entry (Part E question, `--about <picture>`), each with `locate --image <picture> --box <the unclear spot>` so the user sees exactly which character you mean. Then add `"confirmed": true` to the swaps the user checked (or `"force": true` for one they want typed even if it costs lines) and run again with `--apply`. Swaps with unconfirmed doubts are never applied. The image file stays in `assets/`, and a `<!-- transcribed-from: … -->` line marks the spot.
 
 **2b. Drawing with a title/caption (`2_separable_text`) → split it.** Text **outside** the drawing (title, caption, notes, source) becomes typed text. Text **inside** the plot (axis labels, tick values, data labels, labels on arrows) stays in the picture, because its position carries meaning. Use the boxes from `separable_text`, or your own boxes in picture pixels (`[left, top, right, bottom]`) after looking:
 ```bash
@@ -377,6 +379,8 @@ python3 "<skill_dir>/scripts/build.py" image-check "<work_dir>/draft.md" --apply
 The tag is rewritten to the exact readable width (5% above the floor) with the same aspect and side; a full-width picture that becomes narrower than 75% of the column turns into a right-hand float so text can wrap beside it. `draft.pre-image-check.md` is kept.
 
 **2d. Cannot be readable in one column (`4_cannot_fit_column`).** Offer: crop to the needed part (2b with one piece), type it (2a), drop it, or keep it small knowingly. Never pick one yourself.
+
+**Step 2e. Blank space beside pictures (automatic).** The builder fills the blank strip beside a picture by moving nearby text of the same section beside it; pictures keep their size (see `references/image-placement.md`). Run `python3 "<skill_dir>/scripts/build.py" gap-check "<work_dir>/draft.md" --apply` once the pictures are settled, so `draft.md` reads in the printed order, and tell the user which paragraphs moved.
 
 **Step 3. Re-run `image-check`** and report to the user: no `3_unreadable` or `4_cannot_fit_column` left except the ones they chose to keep small (say which).
 
@@ -428,6 +432,7 @@ Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, t
    python3 "<skill_dir>/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<CheatSheet_Name>.docx" --lang auto --pages <target_pages>
    ```
    `build` compiles the draft exactly as approved and never restyles it. It reports `missing_images` if any image file was not found.
+   - **Column-bottom gaps (macOS + Word).** A picture too tall for what is left of a column jumps to the next one and leaves the bottom blank. After asking the user once whether Word may be used, build with `python3 "<skill_dir>/scripts/build.py" column-fit "<work_dir>/draft.md" -o "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>` instead of `build`. It builds, lays the sheet out in Word (on a copy, opened by name, never touching the user's open documents), moves the paragraph after the jumped picture ahead of it (same section only), keeps a move only if the blank shrinks, and rebuilds. `draft.md` keeps the moves (`draft.pre-columnfit.md` saved). Tell the user which paragraphs moved and which gaps could not be filled.
    - **Question gate.** `build` first runs `question-gate`. If too few questions were answered it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. Do not work around it: ask the missing questions, log them, build again. Only if the user told you in this conversation not to be asked, add `--waive-questions "<their exact words>"`; the waiver is stored in `questions.json` and the build output shows `"status": "waived"`.
 2. Verify:
    ```bash

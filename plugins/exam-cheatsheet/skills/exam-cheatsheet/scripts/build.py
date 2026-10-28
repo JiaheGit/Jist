@@ -1256,6 +1256,10 @@ def format_parsed_image_to_tag(pi: dict) -> str:
     )
 
 
+# A side strip narrower than this share of the column is not left beside a #full / #w picture (see parse_image_tag)
+NARROW_STRIP_RATIO = 0.30
+
+
 def parse_image_tag(tag_str: str, assets_base: Path):
     """Parse ![](path#spec) into geometry and wrapping parameters with aspect-aware caps for shorthand specs."""
     m = re.match(r"!\[([^\]]*)\]\(([^)#]+)(?:#([^)]+))?\)", tag_str.strip())
@@ -1401,6 +1405,10 @@ def parse_image_tag(tag_str: str, assets_base: Path):
             # Shrink width with height so the diagram is scaled, not squashed
             cy = max_full_cy
             cx = int(cy / max(0.01, aspect))
+        # The height cap can leave a strip beside the picture. A strip under 30% of the column only fits a word or
+        # two per line, so Word would squeeze headings and text into it: keep nothing beside it instead.
+        # The picture keeps its size; `gap-check` reports the strip so the user can choose (widen, shrink, move text).
+        wrap = "wrapTopAndBottom" if 0 < COL_W_EMU - cx < COL_W_EMU * NARROW_STRIP_RATIO else "wrapTight"
         default_px, default_py = _calc_wrap_poly_bounds(cx, cy)
         return {
             "mode": "anchor",
@@ -1412,10 +1420,10 @@ def parse_image_tag(tag_str: str, assets_base: Path):
             "h_px": h_px,
             "aspect": aspect,
             "relH": "column",
-            "offH": 16510 if cx >= int(COL_W_EMU * 0.95) else 0,
+            "offH": 16510 if cx >= int(COL_W_EMU * 0.95) else ((COL_W_EMU - cx) // 2 if wrap == "wrapTopAndBottom" else 0),
             "relV": "paragraph",
             "offV": 5000,
-            "wrap": "wrapTight",
+            "wrap": wrap,
             "behind": "1",
             "px": default_px,
             "py": default_py,
@@ -1439,6 +1447,8 @@ def resolve_draft_layout_lines(raw_lines: list, assets_base: Path, preset: dict,
     """
     cpl = preset["chars_per_full_line"]
     line_h_emu = preset["line_dxa"] * 635.0
+    # Pass 0: fill blank strips beside pictures by moving nearby text up beside them (pictures keep their size)
+    raw_lines, _ = auto_fill_picture_gaps(raw_lines, assets_base, resolved_lang)
 
     # Pass 1: Merge standalone shorthand #full onto preceding heading & pair consecutive standalone #inline formulas
     stage1_lines = []
@@ -1469,6 +1479,38 @@ def resolve_draft_layout_lines(raw_lines: list, assets_base: Path, preset: dict,
                     stage1_lines[-1] = f"{imgs[0]} {stage1_lines[-1].strip()}"
                     i += 1
                     continue
+
+            # Case 1C: Standalone #full picture narrower than the column, right before a table or heading. Neither
+            # wraps beside a float, so the strip next to the picture would stay blank (a table is pushed below it,
+            # a heading is squeezed into it). Float it on the right of the preceding text paragraph when that is
+            # tall enough; otherwise keep nothing beside it (centred, top-and-bottom wrap).
+            nxt = next((raw_lines[j].strip() for j in range(i + 1, len(raw_lines))
+                        if raw_lines[j].strip() and not raw_lines[j].strip().startswith("<!--")), "")
+            if (
+                len(parsed_list) == 1
+                and parsed_list[0].get("shorthand")
+                and parsed_list[0]["mode"] == "anchor"
+                and parsed_list[0].get("side") == "full"
+                and parsed_list[0]["cx"] < int(COL_W_EMU * 0.75)
+                and (nxt.startswith("|") or nxt.startswith("#"))
+            ):
+                pi = parsed_list[0]
+                prev = stage1_lines[-1] if stage1_lines else ""
+                prev_imgs, prev_txt = split_md_images_and_text(prev)
+                prev_clean = strip_md_formatting(prev_txt).strip()
+                fits_beside = False
+                if prev_clean and not prev_imgs and not prev.strip().startswith(("#", "|", "<!--")):
+                    width_left = 1.0 - pi["cx"] / float(COL_W_EMU) - 0.05
+                    prev_lines = math.ceil(effective_char_len(prev_clean, resolved_lang) / max(16.0, cpl * width_left))
+                    fits_beside = width_left >= NARROW_STRIP_RATIO and prev_lines * line_h_emu >= pi["cy"] * 0.9
+                if fits_beside:
+                    pi.update({"side": "right", "offH": COL_W_EMU - pi["cx"], "offV": 5000})
+                    stage1_lines[-1] = f"{format_parsed_image_to_tag(pi)} {prev.strip()}"
+                else:
+                    pi.update({"wrap": "wrapTopAndBottom", "offH": (COL_W_EMU - pi["cx"]) // 2, "offV": 5000})
+                    stage1_lines.append(format_parsed_image_to_tag(pi))
+                i += 1
+                continue
 
             # Case 1B: Consecutive standalone #inline formula strips -> pair 2-per-row side-by-side
             if (
@@ -1562,8 +1604,9 @@ def resolve_draft_layout_lines(raw_lines: list, assets_base: Path, preset: dict,
 
         avail_before_tbl = _avail_emu_before_next_table(idx)
         inline_imgs = [pi for pi in parsed_imgs if pi["mode"] == "inline"]
-        full_imgs = [pi for pi in parsed_imgs if pi["mode"] == "anchor" and pi["cx"] >= int(COL_W_EMU * 0.75)]
-        side_imgs = [pi for pi in parsed_imgs if pi["mode"] == "anchor" and pi["cx"] < int(COL_W_EMU * 0.75)]
+        full_imgs = [pi for pi in parsed_imgs if pi["mode"] == "anchor"
+                     and (pi["cx"] >= int(COL_W_EMU * 0.75) or pi.get("wrap") == "wrapTopAndBottom")]
+        side_imgs = [pi for pi in parsed_imgs if pi["mode"] == "anchor" and pi not in full_imgs]
 
         # 2A. Cap standalone single inline formula height so it stays compact
         if len(inline_imgs) == 1 and not clean_txt and inline_imgs[0].get("aspect", 1.0) < 0.30:
@@ -1770,7 +1813,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                     inline_group.append(parsed)
                 else:
                     cx, cy = parsed["cx"], parsed["cy"]
-                    if cx >= COL_W_EMU * 0.75:
+                    if cx >= COL_W_EMU * 0.75 or parsed.get("wrap") == "wrapTopAndBottom":
                         full_img_lines += cy / line_h_emu
                     else:
                         max_cy = max(max_cy, cy)
@@ -2064,6 +2107,8 @@ def make_drawing_run(img_info: dict, rid: str, doc_pr_id: int, preset: dict):
         wrap_type = img_info.get("wrap", "wrapTight")
         if wrap_type == "wrapSquare":
             ET.SubElement(container, f"{{{NS['wp']}}}wrapSquare", {"wrapText": "bothSides"})
+        elif wrap_type == "wrapTopAndBottom":
+            ET.SubElement(container, f"{{{NS['wp']}}}wrapTopAndBottom")
         else:
             default_px = max(19500, int(21600 * max(1, cx_int - 12700) / max(1, cx_int)))
             default_py = max(19500, int(21600 * max(1, cy_int - 12700) / max(1, cy_int)))
@@ -3706,6 +3751,372 @@ def outline_draft(draft_path: Path, lang: str = "auto", include_paragraphs: bool
     }
 
 
+COLUMN_FIT_MARK = "<!-- column-fit -->"   # set by column-fit: the text after it stays before its picture
+
+
+def find_picture_gaps(lines: list, assets_base: Path, resolved_lang: str) -> list:
+    """Blank space beside floating pictures, with the text that could fill it.
+
+    Text wraps beside a side picture only until the next table, heading or picture: those stop the wrap and the
+    rest of the strip stays blank (a heading would even be squeezed into it). A strip under 30% of the column holds
+    no text at all (nothing is put beside it). For each other gap this lists the plain-text paragraphs just before
+    the picture (nearest first, same section) and the ones after the blocker (same section, within 8 lines)."""
+    preset = PRESETS[resolved_lang]
+    cpl, line_h_emu = preset["chars_per_full_line"], preset["line_dxa"] * 635.0
+
+    def kind(ln):
+        st = ln.strip()
+        if not st or st.startswith("<!--"):
+            return "skip"
+        if st.startswith("|"):
+            return "table"
+        if st.startswith("#"):
+            return "heading"
+        imgs, _ = split_md_images_and_text(ln)
+        return "picture" if imgs else "text"
+
+    def wrapped(ln, width_ratio):
+        _, txt = split_md_images_and_text(ln)
+        clean = strip_md_formatting(txt).strip()
+        if not clean:
+            return 0
+        return math.ceil(effective_char_len(clean, resolved_lang) / max(4.0, cpl * (width_ratio - 0.05)))
+
+    def movable(m):
+        if kind(lines[m]) != "text" or (m > 0 and lines[m - 1].strip() == COLUMN_FIT_MARK):
+            return False
+        # A lead-in ending in ':' belongs to the table or list after it
+        plain = strip_md_formatting(lines[m]).strip()
+        nxt = next((kind(lines[n]) for n in range(m + 1, len(lines)) if kind(lines[n]) != "skip"), "end")
+        return not (plain.endswith((":", "：")) and nxt == "table")
+
+    gaps = []
+    for i, ln in enumerate(lines):
+        if kind(ln) != "picture":
+            continue
+        imgs, own_txt = split_md_images_and_text(ln)
+        parsed = [parse_image_tag(t, assets_base) for t in imgs]
+        anchors = [pi for pi in parsed if pi and pi["mode"] == "anchor"]
+        if len(anchors) != 1 or len(parsed) != 1 or not anchors[0].get("shorthand") \
+                or anchors[0]["cx"] >= COL_W_EMU * 0.95 or anchors[0].get("wrap") == "wrapTopAndBottom":
+            continue
+        pi = anchors[0]
+        strip_ratio = 1.0 - pi["cx"] / float(COL_W_EMU)
+        pic_lines = (max(0, pi.get("offV", 0)) + pi["cy"]) / line_h_emu
+        entry = {"line": i + 1, "image": pi["rel_path"], "strip_pt": round(strip_ratio * COL_W_EMU / 12700, 1)}
+        if strip_ratio < NARROW_STRIP_RATIO:
+            gaps.append(dict(entry, blank_lines=round(pic_lines, 1), stopped_by="strip too narrow for text",
+                             before=[], after=[]))
+            continue
+        used = wrapped(ln, strip_ratio)
+        stop, j = "end of draft", i + 1
+        while j < len(lines) and used < pic_lines:
+            k = kind(lines[j])
+            if k == "skip":
+                j += 1
+                continue
+            if k != "text":
+                stop = k
+                break
+            used += wrapped(lines[j], strip_ratio)
+            j += 1
+        blank = pic_lines - used
+        if blank < 1.5:
+            continue
+        # A standalone picture before a table/heading is floated beside the text above it (layout Case 1C)
+        if not own_txt.strip() and stop in ("table", "heading") and i > 0 and kind(lines[i - 1]) == "text" \
+                and wrapped(lines[i - 1], strip_ratio) * line_h_emu >= pi["cy"] * 0.9:
+            continue
+        sec_end = next((m for m in range(j, len(lines)) if lines[m].strip().startswith("#")), len(lines))
+        before = []
+        for m in range(i - 1, -1, -1):
+            if kind(lines[m]) == "skip":
+                continue
+            if not movable(m) or len(before) >= 4:
+                break
+            before.append(m)
+        after = [m for m in range(j, min(sec_end, j + 9)) if movable(m)]
+        cand = lambda m: {"line": m + 1, "lines_beside_picture": wrapped(lines[m], strip_ratio),
+                          "preview": strip_md_formatting(lines[m]).strip()[:80]}
+        gaps.append(dict(entry, blank_lines=round(blank, 1), stopped_by=stop,
+                         before=[cand(m) for m in before], after=[cand(m) for m in after[:4]]))
+    return gaps
+
+
+def auto_fill_picture_gaps(lines: list, assets_base: Path, resolved_lang: str, max_moves: int = 30):
+    """Fill the blank strip beside pictures by moving nearby text beside them (pictures keep their size).
+
+    Takes the paragraphs just before the picture (nearest first, so the picture effectively moves up beside them)
+    until the strip is full, then paragraphs from after the blocker. Text may run on below the picture. If the
+    strip still cannot be filled and a heading would be squeezed into it, nothing is put beside the picture
+    (top-and-bottom wrap). Each paragraph moves once and never leaves its section. Returns (new_lines, moves)."""
+    lines, moves, done = list(lines), [], set()
+    for _ in range(max_moves):
+        gaps = [g for g in find_picture_gaps(lines, assets_base, resolved_lang)
+                if g["image"] not in done and g["stopped_by"] != "strip too narrow for text"]
+        if not gaps:
+            break
+        g = gaps[0]
+        done.add(g["image"])
+        take, filled = [], 0
+        for c in g["before"] + g["after"]:
+            if filled >= g["blank_lines"] - 1:
+                break
+            take.append(c)
+            filled += c["lines_beside_picture"]
+        if filled < g["blank_lines"] - 1.5 and g["stopped_by"] == "heading":
+            # Keep the heading out of the strip: nothing beside this picture
+            pic = g["line"] - 1
+            imgs, txt = split_md_images_and_text(lines[pic])
+            pi = parse_image_tag(imgs[0], assets_base)
+            pi.update({"wrap": "wrapTopAndBottom", "offH": (COL_W_EMU - pi["cx"]) // 2, "offV": 5000})
+            lines[pic] = f"{format_parsed_image_to_tag(pi)} {txt.strip()}".strip()
+            moves.append({"image": g["image"], "action": "nothing beside the picture (a heading would be squeezed in)"})
+            continue
+        if not take:
+            continue
+        pic_text = lines[g["line"] - 1]
+        moved = [lines[c["line"] - 1] for c in sorted(take, key=lambda c: c["line"])]
+        for c in sorted(take, key=lambda c: -c["line"]):
+            lines.pop(c["line"] - 1)
+        at = lines.index(pic_text) + 1
+        lines[at:at] = moved
+        moves.append({"image": g["image"], "action": "text moved beside the picture",
+                      "paragraphs": [c["preview"][:60] for c in take], "fills_lines": filled})
+    return lines, moves
+
+
+_WORD_POSITIONS_SCRIPT = """
+on run argv
+    set docPath to item 1 of argv
+    set docName to item 2 of argv
+    set quitAfter to (item 3 of argv) is "1"
+    set out to ""
+    with timeout of 600 seconds
+        tell application "Microsoft Word"
+            open POSIX file docPath
+            -- Use the copy by name: the user may have other documents open (never 'active document')
+            set d to missing value
+            repeat 120 times
+                try
+                    set d to document docName
+                    exit repeat
+                end try
+                delay 0.5
+            end repeat
+            if d is missing value then error "document did not open"
+            try
+                repeat 60 times
+                    set p1 to compute statistics d statistic statistic pages
+                    delay 0.5
+                    if (compute statistics d statistic statistic pages) = p1 then exit repeat
+                end repeat
+                set n to count of paragraphs of d
+                repeat with i from 1 to n
+                    set r to text object of paragraph i of d
+                    set s to start of content of r
+                    set e to end of content of r
+                    set r1 to create range d start s end (s + 1)
+                    set r2 to create range d start (e - 1) end e
+                    set out to out & (get range information r1 information type with in table) & "|" & ¬
+                        (get range information r1 information type active end page number) & "|" & ¬
+                        (get range information r1 information type horizontal position relative to page) & "|" & ¬
+                        (get range information r1 information type vertical position relative to page) & "|" & ¬
+                        (get range information r2 information type active end page number) & "|" & ¬
+                        (get range information r2 information type horizontal position relative to page) & "|" & ¬
+                        (get range information r2 information type vertical position relative to page) & linefeed
+                end repeat
+            on error errMsg
+                close document docName saving no
+                if quitAfter then quit saving no
+                error errMsg
+            end try
+            close document docName saving no
+            if quitAfter then quit saving no
+        end tell
+    end timeout
+    return out
+end run
+"""
+
+
+def word_paragraph_positions(docx_path: Path) -> dict:
+    """Lay the .docx out in Microsoft Word (macOS) and return where each paragraph starts and ends:
+    [{"in_table", "page", "col", "top_pt", "end_page", "end_col", "end_top_pt"}] in Word's paragraph order
+    (table cells included). Works on a copy in Word's sandbox and opens/closes only that copy."""
+    if sys.platform != "darwin" or not WORD_APP_PATH.exists() or not shutil.which("osascript"):
+        return {"error": "Microsoft Word for macOS not available"}
+    import subprocess
+    sandbox_parent = WORD_SANDBOX_TMP if WORD_SANDBOX_TMP.is_dir() else None
+    tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_colfit_", dir=sandbox_parent))
+    name = f"colfit_{int(time.time())}.docx"
+    try:
+        tmp_docx = tmp_dir / name
+        shutil.copy2(docx_path, tmp_docx)
+        started_here = not _word_is_running()
+        if started_here:
+            subprocess.run(["open", "-g", "-j", "-a", str(WORD_APP_PATH)], capture_output=True, timeout=60)
+            for _ in range(60):
+                if _word_is_running():
+                    break
+                time.sleep(0.5)
+        proc = subprocess.run(["osascript", "-e", _WORD_POSITIONS_SCRIPT, str(tmp_docx), name,
+                               "1" if started_here else "0"], capture_output=True, text=True, timeout=660)
+    except subprocess.TimeoutExpired:
+        return {"error": "Microsoft Word did not respond"}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    if proc.returncode != 0:
+        return {"error": f"Word automation failed: {proc.stderr.strip()[:300]}"}
+    margin_pt, pitch_pt = MARGIN_DXA / 20.0, (COL_W_DXA + COL_SPACE_DXA) / 20.0
+    # +2 pt: Word puts a column's first character a fraction of a point left of the computed column edge
+    col = lambda h: min(COLS_NUM, max(1, int((h - margin_pt + 2.0) // pitch_pt) + 1))
+    paras = []
+    for row in proc.stdout.strip().splitlines():
+        f = row.split("|")
+        if len(f) != 7:
+            continue
+        paras.append({"in_table": f[0] == "true", "page": int(float(f[1])), "col": col(float(f[2])),
+                      "top_pt": float(f[3]), "end_page": int(float(f[4])), "end_col": col(float(f[5])),
+                      "end_top_pt": float(f[6])})
+    return {"paragraphs": paras}
+
+
+def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: str = "auto", pages: int = 1,
+               rounds: int = 5, min_gap_lines: float = 1.5) -> dict:
+    """Fill blank space at the bottom of columns, using Word's real layout (macOS + Word only).
+
+    A picture too tall for what is left of a column jumps to the next one and leaves the bottom blank. The fix
+    moves the text paragraph that follows the picture (same section, plain text) ahead of it, so that text fills
+    the bottom of the column and the picture follows. Build, lay out in Word, move, repeat (up to `rounds`).
+    draft.md is changed (draft.pre-columnfit.md kept); a COLUMN_FIT_MARK comment keeps the moved text in place."""
+    template = template or DEFAULT_TEMPLATE
+    md0 = draft_path.read_text(encoding="utf-8")
+    resolved_lang = detect_language(md0, lang)
+    preset = PRESETS[resolved_lang]
+    line_pt = preset["line_dxa"] / 20.0
+    bottom_pt = (PAGE_H_DXA - MARGIN_DXA) / 20.0
+    assets_base = draft_path.parent
+    backup, moves, report = None, [], []
+
+    def kind(ln):
+        st = ln.strip()
+        if not st or st.startswith("<!--"):
+            return "skip"
+        if st.startswith("|"):
+            return "table"
+        if st.startswith("#"):
+            return "heading"
+        return "picture" if split_md_images_and_text(ln)[0] else "text"
+
+    tried, pending, res = set(), None, None
+    for rnd in range(rounds + 1):
+        res = compile_draft_to_docx(draft_path, out_docx, template, lang, pages)
+        compiled = draft_path.read_text(encoding="utf-8")
+        pos = word_paragraph_positions(out_docx)
+        if "error" in pos:
+            return {"applied": bool(moves), "moves": moves, "error": pos["error"], "build": res}
+        all_paras = pos["paragraphs"]
+        body_idx = [n for n, w in enumerate(all_paras) if not w["in_table"]]
+        word_paras = [all_paras[n] for n in body_idx]
+        md = draft_path.read_text(encoding="utf-8")
+        resolved = [ln for ln in resolve_draft_layout_lines(md.splitlines(), assets_base, preset, resolved_lang)
+                    if kind(ln) not in ("skip", "table")]
+        if len(resolved) != len(word_paras):
+            return {"applied": bool(moves), "moves": moves, "build": res,
+                    "error": f"paragraph count differs (draft {len(resolved)}, Word {len(word_paras)}); stopped"}
+        # Column ends: the next paragraph starts at the top of a later column, with no table in between
+        gaps = []
+        for k in range(len(word_paras) - 1):
+            a, b = word_paras[k], word_paras[k + 1]
+            if body_idx[k + 1] != body_idx[k] + 1 or (b["page"], b["col"]) <= (a["end_page"], a["end_col"]) \
+                    or a["end_top_pt"] <= 0:
+                continue
+            gap_lines = (bottom_pt - (a["end_top_pt"] + line_pt)) / line_pt
+            nxt = resolved[k + 1]
+            pic_line = nxt if kind(nxt) == "picture" else (
+                resolved[k + 2] if kind(nxt) == "heading" and k + 2 < len(resolved) and kind(resolved[k + 2]) == "picture" else None)
+            img = re.search(r"\]\(([^)#]+)", pic_line).group(1) if pic_line else None
+            gaps.append({"page": a["end_page"], "column": a["end_col"], "blank_lines": round(gap_lines, 1),
+                         "picture_jumped": img})
+        report.append({"round": rnd + 1, "column_ends": gaps})
+        # Judge the previous move: keep it only if that column's blank shrank by at least one line
+        if pending:
+            now = next((g for g in gaps if (g["page"], g["column"]) == pending["where"]), None)
+            if now is not None and now["blank_lines"] > pending["blank_lines"] - 1:
+                draft_path.write_text(pending["undo"], encoding="utf-8")
+                moves.pop()
+                pending = None
+                continue  # rebuild from the restored draft
+            pending = None
+        if rnd == rounds:
+            break
+        lines = md.splitlines()
+        move = None
+        for g in gaps:
+            if g["blank_lines"] < min_gap_lines or not g["picture_jumped"] or g["picture_jumped"] in tried:
+                continue
+            tried.add(g["picture_jumped"])
+            src_pic = next((n for n, ln in enumerate(lines) if f"]({g['picture_jumped']}" in ln), None)
+            if src_pic is None:
+                continue
+            # First movable text paragraph after the picture, in the same section
+            follow = None
+            for n in range(src_pic + 1, len(lines)):
+                kn = kind(lines[n])
+                if kn == "skip":
+                    continue
+                if kn != "text" or lines[n - 1].strip() == COLUMN_FIT_MARK:
+                    break
+                plain = strip_md_formatting(lines[n]).strip()
+                nxt_k = next((kind(lines[q]) for q in range(n + 1, len(lines)) if kind(lines[q]) != "skip"), "end")
+                if not (plain.endswith((":", "：")) and nxt_k == "table"):
+                    follow = n
+                break
+            if follow is None:
+                continue
+            text_line = lines.pop(follow)
+            lines[src_pic:src_pic] = [COLUMN_FIT_MARK, text_line]
+            move = dict(g, moved_ahead=strip_md_formatting(text_line).strip()[:70])
+            break
+        if not move:
+            break
+        if backup is None:
+            backup = draft_path.with_name(draft_path.stem + ".pre-columnfit" + draft_path.suffix)
+            shutil.copy2(draft_path, backup)
+        pending = {"where": (move["page"], move["column"]), "blank_lines": move["blank_lines"], "undo": md}
+        draft_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        moves.append(move)
+    if draft_path.read_text(encoding="utf-8") != compiled:
+        res = compile_draft_to_docx(draft_path, out_docx, template, lang, pages)
+    return {"applied": bool(moves), "moves": moves, "backup_draft": str(backup) if backup else None,
+            "rounds": report, "build": res}
+
+
+def gap_check(draft_path: Path, lang: str = "auto", apply: bool = False) -> dict:
+    """Report blank space beside pictures and the text moves the builder makes to fill it (it does so on every
+    build). apply=True also writes those moves into draft.md, so the draft reads in the printed order
+    (draft.pre-gapfill.md kept)."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    resolved_lang = detect_language(md_text, lang)
+    lines = md_text.splitlines()
+    gaps_before = find_picture_gaps(lines, assets_base, resolved_lang)
+    new_lines, moves = auto_fill_picture_gaps(lines, assets_base, resolved_lang)
+    gaps_after = find_picture_gaps(new_lines, assets_base, resolved_lang)
+    result = {"draft_path": str(draft_path), "gaps_before": gaps_before, "auto_moves": moves,
+              "gaps_left": gaps_after,
+              "blank_lines_before": round(sum(g["blank_lines"] for g in gaps_before), 1),
+              "blank_lines_left": round(sum(g["blank_lines"] for g in gaps_after), 1)}
+    if apply and moves:
+        assert sorted(new_lines) == sorted(lines), "content changed"
+        backup = draft_path.with_name(draft_path.stem + ".pre-gapfill" + draft_path.suffix)
+        shutil.copy2(draft_path, backup)
+        draft_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        result.update({"applied": True, "backup_draft": str(backup)})
+    return result
+
+
 def reorder_draft(draft_path: Path, order_spec, dry_run: bool = False) -> dict:
     """Rearrange sections / paragraphs by id without changing any line.
 
@@ -3935,7 +4346,9 @@ def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: i
                      floor_pt: float = None) -> dict:
     """Compare a picture (formula / table / plain-text screenshot) with its typed version, in sheet lines.
     swaps: [{"image": "assets/f1.png", "text": "$...$", table Markdown or plain text, "placement": "auto"|"after",
-             "uncertain": ["β or B in line 2"], "confirmed": false, "force": false}].
+             "uncertain": ["β or B in line 2"], "confirmed": false, "force": false, "pure_text": false}].
+    "pure_text": true marks a picture that holds only text, a formula/expression or code (no drawing): it is typed
+    without asking the user (no Part C question), whatever the line cost.
     A picture whose text would print below the readable floor is compared with the same picture enlarged to a
     readable size, because keeping an unreadable picture saves nothing. Swaps with "uncertain" readings are
     never applied until the user has checked them ("confirmed": true). The image file stays in assets/."""
@@ -3987,8 +4400,11 @@ def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: i
                                                 f"costs {round(total - readable_total, 1)} fewer lines than typed text")
         if sw.get("force"):
             decision, reason = "use_text", "user asked for the typed version"
+        elif sw.get("pure_text"):
+            decision, reason = "use_text", "pure-text picture (text / formula / code only): always typed"
         res.update({"decision": decision, "reason": reason, "unknown_latex_commands": unknown,
-                    "uncertain": uncertain, "needs_user_check": bool(uncertain) and not sw.get("confirmed")})
+                    "uncertain": uncertain, "needs_user_check": bool(uncertain) and not sw.get("confirmed"),
+                    "pure_text": bool(sw.get("pure_text"))})
         results.append(res)
         if decision == "use_text" and not unknown and not res["needs_user_check"]:
             accepted.append(sw)
@@ -4487,6 +4903,12 @@ def count_top_sections(md_text: str) -> int:
     return sum(1 for lv in levels if lv == top)
 
 
+def _flagged_needing_question(led: dict) -> list:
+    """Flagged pictures minus the pure-text ones typed out by transcribe-check (the user asked not to be asked)."""
+    typed = set(led.get("pure_text_typed", []))
+    return [i for i in led.get("flagged_images", []) if i not in typed and i.split("#")[0] not in typed]
+
+
 def question_requirements(work_dir: Path, draft_path: Path = None) -> dict:
     """Minimum answered questions per part (A-E) and in total, from the ledger."""
     led = _load_json(Path(work_dir) / REQUIREMENTS_FILE, {})
@@ -4498,7 +4920,7 @@ def question_requirements(work_dir: Path, draft_path: Path = None) -> dict:
     req = {
         "A": max(2, len(led.get("structure_checks_with_findings", []))),
         "B": max(2, math.ceil(sections / 4.0)),
-        "C": len(led.get("flagged_images", [])),
+        "C": len(_flagged_needing_question(led)),
         "D": 1 + max(1, math.ceil(led.get("abbreviation_candidates", 0) / 8.0)) + math.ceil(max(0, over) / 20.0)
              + (1 if led.get("under_85pct_budget") else 0),
         "E": len(led.get("doubts", [])),
@@ -4511,7 +4933,7 @@ def question_requirements(work_dir: Path, draft_path: Path = None) -> dict:
     if "structure_checked" not in led:
         missing_steps.append("outline / redundancy have not been run (Phase 1.5), so part A cannot be known")
     return {"per_part": req, "total": max(QUESTION_FLOOR, sum(req.values())), "sections": sections,
-            "flagged_images": led.get("flagged_images", []), "doubts": led.get("doubts", []),
+            "flagged_images": _flagged_needing_question(led), "doubts": led.get("doubts", []),
             "missing_steps": missing_steps}
 
 
@@ -4974,6 +5396,18 @@ def main():
     p_out.add_argument("--paragraphs", action="store_true", help="Also list paragraph/table ids (for reorder)")
     p_out.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
 
+    p_gap = sub.add_parser("gap-check", help="Blank space beside pictures and the text moves the build makes to fill it")
+    p_gap.add_argument("draft", type=Path)
+    p_gap.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_gap.add_argument("--apply", action="store_true")
+    p_cf = sub.add_parser("column-fit", help="Build, lay out in Word (macOS) and move text ahead of pictures that "
+                                             "jumped to the next column, leaving blank space at the bottom")
+    p_cf.add_argument("draft", type=Path)
+    p_cf.add_argument("-o", "--out-docx", type=Path, required=True)
+    p_cf.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE)
+    p_cf.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_cf.add_argument("--pages", type=int, default=1)
+    p_cf.add_argument("--rounds", type=int, default=5)
     p_reo = sub.add_parser("reorder", help="Rearrange sections/paragraphs of draft.md by id (content unchanged)")
     p_reo.add_argument("draft", type=Path)
     p_reo.add_argument("--order-json", type=Path, required=True, help='JSON list, e.g. ["S2", {"id": "S1", "children": ["S1.2", "S1.1"]}]')
@@ -5134,6 +5568,16 @@ def main():
             + (["notes_to_ai"] if res["ai_notes"] else [])
         record_requirements(args.draft.parent, {"structure_checked": True, "structure_checks_with_findings": found})
         print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "column-fit":
+        gate = question_gate(args.draft.parent, args.draft)
+        if not gate["passed"]:
+            print(json.dumps({"build_refused": True, "question_gate": gate}, indent=2, ensure_ascii=False))
+            sys.exit(2)
+        load_style_profile(args.draft.parent / "style.json")
+        print(json.dumps(column_fit(args.draft, args.out_docx, args.template, args.lang, args.pages, args.rounds),
+                         indent=2, ensure_ascii=False, default=str))
+    elif args.cmd == "gap-check":
+        print(json.dumps(gap_check(args.draft, args.lang, args.apply), indent=2, ensure_ascii=False))
     elif args.cmd == "reorder":
         res = reorder_draft(args.draft, json.loads(args.order_json.read_text(encoding="utf-8")), args.dry_run)
         print(json.dumps(res, indent=2, ensure_ascii=False))
@@ -5149,7 +5593,10 @@ def main():
     elif args.cmd == "transcribe-check":
         swaps = json.loads(args.swaps_json.read_text(encoding="utf-8"))
         res = transcribe_check(args.draft, swaps, args.lang, args.pages, args.apply, args.floor_pt)
-        record_requirements(args.draft.parent, {"doubts": [f"{r['image']}: {u}" for r in res["swaps"] for u in r.get("uncertain", [])]})
+        typed = [r["image"].split("#")[0] for r in res["swaps"] if res["applied"] and r.get("pure_text")
+                 and r.get("decision") == "use_text" and not r.get("needs_user_check") and not r.get("unknown_latex_commands")]
+        record_requirements(args.draft.parent, {"doubts": [f"{r['image']}: {u}" for r in res["swaps"] for u in r.get("uncertain", [])],
+                                                "pure_text_typed": typed})
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "table-fit":
         print(json.dumps(table_fit(args.draft, args.apply, args.only, args.lang), indent=2, ensure_ascii=False))
