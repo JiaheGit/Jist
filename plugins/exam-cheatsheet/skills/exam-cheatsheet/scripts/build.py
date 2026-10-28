@@ -2743,17 +2743,18 @@ on run argv
     set docPath to item 1 of argv
     -- "1" when the caller started Word hidden for this measurement and wants it closed afterwards
     set quitAfter to (item 2 of argv) is "1"
+    set docName to item 3 of argv
     set d to missing value
     with timeout of 300 seconds
         tell application "Microsoft Word"
             try
                 open POSIX file docPath
-                -- A cold-started Word returns from 'open' before the document exists; wait for it
-                repeat 60 times
-                    if (count of documents) > 0 then
-                        set d to active document
-                        if d is not missing value then exit repeat
-                    end if
+                -- Wait for OUR copy by name: the user may have other documents open, so never 'active document'
+                repeat 120 times
+                    try
+                        set d to document docName
+                        exit repeat
+                    end try
                     delay 0.5
                 end repeat
                 if d is missing value then error "document did not open"
@@ -2769,12 +2770,12 @@ on run argv
                 set h to get range information r information type horizontal position relative to page
                 set v to get range information r information type vertical position relative to page
                 set n to compute statistics d statistic statistic pages
-                close d saving no
+                close document docName saving no
                 if quitAfter then quit saving no
             on error errMsg
                 -- Never leave the temp document (or a Word we started) open after a failure
                 try
-                    if d is not missing value then close d saving no
+                    if d is not missing value then close document docName saving no
                 end try
                 if quitAfter then quit saving no
                 error errMsg
@@ -2801,7 +2802,7 @@ def render_page_fit(docx_path: Path, target_pages: int = 1) -> dict:
     sandbox_parent = WORD_SANDBOX_TMP if WORD_SANDBOX_TMP.is_dir() else None
     tmp_dir = Path(tempfile.mkdtemp(prefix="cheatsheet_render_", dir=sandbox_parent))
     try:
-        tmp_docx = tmp_dir / "render.docx"
+        tmp_docx = tmp_dir / f"cheatsheet_render_{int(time.time() * 1000)}.docx"
         shutil.copy2(docx_path, tmp_docx)
         started_here = not _word_is_running()
         if started_here:
@@ -2813,7 +2814,7 @@ def render_page_fit(docx_path: Path, target_pages: int = 1) -> dict:
                 time.sleep(0.5)
         for attempt in range(3):
             proc = subprocess.run(
-                ["osascript", "-e", _WORD_MEASURE_SCRIPT, str(tmp_docx), "1" if started_here else "0"],
+                ["osascript", "-e", _WORD_MEASURE_SCRIPT, str(tmp_docx), "1" if started_here else "0", tmp_docx.name],
                 capture_output=True, text=True, timeout=360,
             )
             # -2700/-609 "isn't running": a previous call is still quitting Word; wait and retry
@@ -3988,7 +3989,8 @@ def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: st
 
     A picture too tall for what is left of a column jumps to the next one and leaves the bottom blank. The fix
     moves the text paragraph that follows the picture (same section, plain text) ahead of it, so that text fills
-    the bottom of the column and the picture follows. Build, lay out in Word, move, repeat (up to `rounds`).
+    the bottom of the column and the picture follows. Build, lay out in Word, move, repeat (up to `rounds`): the
+    next paragraph follows while the blank keeps shrinking by at least a line; a move that does not help is undone.
     draft.md is changed (draft.pre-columnfit.md kept); a COLUMN_FIT_MARK comment keeps the moved text in place."""
     template = template or DEFAULT_TEMPLATE
     md0 = draft_path.read_text(encoding="utf-8")
@@ -4046,6 +4048,7 @@ def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: st
             if now is not None and now["blank_lines"] > pending["blank_lines"] - 1:
                 draft_path.write_text(pending["undo"], encoding="utf-8")
                 moves.pop()
+                tried.add(pending["picture"])  # it did not help: leave this picture alone from now on
                 pending = None
                 continue  # rebuild from the restored draft
             pending = None
@@ -4056,7 +4059,6 @@ def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: st
         for g in gaps:
             if g["blank_lines"] < min_gap_lines or not g["picture_jumped"] or g["picture_jumped"] in tried:
                 continue
-            tried.add(g["picture_jumped"])
             src_pic = next((n for n, ln in enumerate(lines) if f"]({g['picture_jumped']}" in ln), None)
             if src_pic is None:
                 continue
@@ -4074,6 +4076,7 @@ def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: st
                     follow = n
                 break
             if follow is None:
+                tried.add(g["picture_jumped"])
                 continue
             text_line = lines.pop(follow)
             lines[src_pic:src_pic] = [COLUMN_FIT_MARK, text_line]
@@ -4084,7 +4087,8 @@ def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: st
         if backup is None:
             backup = draft_path.with_name(draft_path.stem + ".pre-columnfit" + draft_path.suffix)
             shutil.copy2(draft_path, backup)
-        pending = {"where": (move["page"], move["column"]), "blank_lines": move["blank_lines"], "undo": md}
+        pending = {"where": (move["page"], move["column"]), "blank_lines": move["blank_lines"], "undo": md,
+                   "picture": move["picture_jumped"]}
         draft_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         moves.append(move)
     if draft_path.read_text(encoding="utf-8") != compiled:

@@ -27,13 +27,18 @@ Tests the `exam-cheatsheet` skill engine (`scripts/build.py`) against:
                boxed in red); self-contained.
 - Situation 12: table column widths with the fewest lines (table-fit), rough-doc widths rescaled, wording hints;
                self-contained.
+- Situation 13: blank space around pictures filled by moving text (headings never squeezed in, narrow strips left
+               empty, a picture before a table floats beside the text above it), gap-check --apply, pure-text
+               pictures typed without a question; self-contained.
+- Situation 14: column-fit moves text ahead of a picture that jumped to the next column, measured in Word
+               (opt-in: CHEATSHEET_TEST_RENDER=1).
 
 Situations 1-5 need private course material that is NOT in the repository (the MGT4270 reference sheet,
 the DBA5110 sheet and the tests/situation2_* fixtures); when it is missing they are reported as SKIPPED.
 
-Set CHEATSHEET_TEST_RENDER=1 (macOS + Microsoft Word; it opens documents in a running Word, so only when Word
-is not in use) to also lay the Situation 1/2 rebuilds out in Word
-and check that the line-model estimate stays within 0.05 pages of the real layout.
+Set CHEATSHEET_TEST_RENDER=1 (macOS + Microsoft Word) to also lay the Situation 1/2 rebuilds out in Word and
+check that the line-model estimate stays within 0.05 pages of the real layout, and to run Situation 14
+(column-fit). Word only ever opens the tests' own copies, by name; the user's open documents are left alone.
 """
 
 import json
@@ -1420,6 +1425,186 @@ def test_situation_12_table_fit(work_root: Path) -> dict:
     return {"situation": "Situation 12: Table Column Widths", "passed": not failed, "checks": {k: bool(v) for k, v in checks.items()}}
 
 
+def _anchors(docx_path: Path) -> list:
+    """[(paragraph text, wrap element, offH EMU, cx EMU)] for every floating picture in a built sheet."""
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+          "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"}
+    with zipfile.ZipFile(docx_path) as z:
+        root = ET.fromstring(z.read("word/document.xml"))
+    out = []
+    for para in root.iter(f"{{{ns['w']}}}p"):
+        for a in para.iter(f"{{{ns['wp']}}}anchor"):
+            wrap = next((c.tag.split("}")[1] for c in a if c.tag.split("}")[1].startswith("wrap")), None)
+            off = a.find("wp:positionH/wp:posOffset", ns)
+            out.append(("".join(t.text or "" for t in para.iter(f"{{{ns['w']}}}t")), wrap,
+                        int(off.text) if off is not None else 0, int(a.find("wp:extent", ns).get("cx"))))
+    return out
+
+
+def test_situation_13_picture_gaps_and_pure_text(work_root: Path) -> dict:
+    """
+    SITUATION 13: blank space around pictures is filled by moving text, never by enlarging pictures; a heading is
+    never squeezed beside a picture; a picture leaving a strip too narrow for text gets nothing beside it; a narrow
+    picture before a table floats beside the text above it; pure-text pictures are typed without a question.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 13: Picture Gaps (move text) & Pure-Text Pictures")
+    print("=" * 72)
+    d = work_root / "situation13_picture_gaps"
+    (d / "assets").mkdir(parents=True, exist_ok=True)
+    checks = {}
+    write_synthetic_png(d / "assets" / "tall.png", 400, 600)     # #right-40: ~6.5 lines tall, 60% strip
+    write_synthetic_png(d / "assets" / "wide.png", 1000, 420)    # #full: height cap leaves a ~15% strip
+    write_synthetic_png(d / "assets" / "square.png", 600, 600)   # #full: height cap leaves a ~64% strip
+    write_synthetic_png(d / "assets" / "strip.png", 900, 200)    # narrow formula strip
+    long = lambda tag: f"__{tag}__: " + "relation schema tuple attribute closure dependency " * 3
+
+    # 1. Paragraphs before the picture move beside it until the strip is full; text never leaves its section
+    lines = ["# A", long("B1"), long("B2"), "![](assets/tall.png#right-40) Short.", "# B", long("C1")]
+    new, moves = engine.auto_fill_picture_gaps(lines, d, "en")
+    pic = next(i for i, l in enumerate(new) if "tall.png" in l)
+    checks["moves_text_beside_picture"] = bool(moves) and new[pic + 1].startswith(("__B1__", "__B2__"))
+    checks["content_unchanged"] = sorted(new) == sorted(lines)
+    checks["text_stays_in_section"] = new.index("# B") > pic and new[new.index("# B") + 1].startswith("__C1__")
+    checks["picture_size_kept"] = "tall.png#right-40" in new[pic]
+    checks["no_gap_left_before_heading"] = not any(g["image"] == "assets/tall.png" and g["stopped_by"] == "heading"
+                                                   for g in engine.find_picture_gaps(new, d, "en"))
+
+    # 1b. Chinese text is measured with the Chinese preset and moves the same way
+    zh = lambda tag: f"__{tag}__：" + "关系模式中的函数依赖决定了规范化的方向和分解的方法。" * 3
+    zlines = ["# 第一讲", zh("甲"), zh("乙"), "![](assets/tall.png#right-40) 短。", "# 第二讲", zh("丙")]
+    znew, zmoves = engine.auto_fill_picture_gaps(zlines, d, "zh")
+    zpic = next(i for i, l in enumerate(znew) if "tall.png" in l)
+    checks["chinese_text_moves"] = bool(zmoves) and znew[zpic + 1].startswith("__甲__") and sorted(znew) == sorted(zlines) \
+        and znew[znew.index("# 第二讲") + 1].startswith("__丙__")
+
+    # 2. Nothing to move and a heading follows: nothing beside the picture (heading not squeezed in)
+    new2, moves2 = engine.auto_fill_picture_gaps(["# A", "![](assets/tall.png#right-40) Hi.", "# B", "Text."], d, "en")
+    checks["heading_never_squeezed"] = "wrapTopAndBottom" in new2[1] and moves2 and "nothing beside" in moves2[0]["action"]
+
+    # 3. After a table blocker, a lead-in ending in ':' stays with its table; the next plain paragraph moves up
+    lines3 = ["# A", "![](assets/tall.png#right-40)", "| a | b |", "| --- | --- |", "| 1 | 2 |",
+              "Lead-in for the next table:", "| c | d |", "| --- | --- |", "| 3 | 4 |", long("After"), "# B"]
+    new3, moves3 = engine.auto_fill_picture_gaps(lines3, d, "en")
+    pic3 = next(i for i, l in enumerate(new3) if "tall.png" in l)
+    checks["lead_in_stays_with_table"] = new3[pic3 + 1].startswith("__After__") and \
+        new3.index("Lead-in for the next table:") + 1 == new3.index("| c | d |")
+
+    # 4. Height cap leaves a strip under 30%: kept size, centred, nothing beside; a wide strip keeps text wrap
+    wide = engine.parse_image_tag("![](assets/wide.png#full)", d)
+    square = engine.parse_image_tag("![](assets/square.png#full)", d)
+    checks["narrow_strip_top_and_bottom"] = wide["wrap"] == "wrapTopAndBottom" and wide["cx"] < engine.COL_W_EMU \
+        and wide["offH"] == (engine.COL_W_EMU - wide["cx"]) // 2
+    checks["wide_strip_keeps_wrap"] = square["wrap"] == "wrapTight"
+
+    # 5. Built sheet: the narrow-strip picture is written top-and-bottom; a narrow picture right before a table
+    #    floats on the right of the paragraph above it
+    draft = d / "draft.md"
+    draft.write_text("# A\n![](assets/wide.png#full)\n" + long("Text1") + "\n" + long("Lead") +
+                     "\n![](assets/strip.png#full)\n| x | y |\n| --- | --- |\n| 1 | 2 |\n", encoding="utf-8")
+    out = d / "gaps.docx"
+    engine.compile_draft_to_docx(draft, out, engine.DEFAULT_TEMPLATE, "en", 1)
+    anchors = _anchors(out)
+    checks["docx_top_and_bottom_written"] = any(w == "wrapTopAndBottom" for _, w, _, _ in anchors)
+    checks["picture_before_table_beside_text"] = any(t.startswith("Lead") and w == "wrapTight" and off > 0
+                                                     for t, w, off, _ in anchors)
+
+    # 6. gap-check --apply writes the moves into draft.md (backup kept, same lines)
+    draft.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(BUILD_SCRIPT), "gap-check", str(draft), "--apply"], capture_output=True, text=True)
+    rep = json.loads(r.stdout) if r.returncode == 0 else {}
+    after = draft.read_text(encoding="utf-8").splitlines()
+    checks["gap_check_apply"] = rep.get("applied") and (d / "draft.pre-gapfill.md").exists() and \
+        sorted(after) == sorted(lines) and after != lines
+
+    # 7. Pure-text pictures: typed without a Part C question; an unreadable character is still asked (Part E)
+    pt = d / "pure"
+    (pt / "assets").mkdir(parents=True)
+    write_synthetic_png(pt / "assets" / "t.png", 300, 60)
+    write_synthetic_png(pt / "assets" / "u.png", 300, 60)
+    (pt / "draft.md").write_text("# A\nNote.\n\n![](assets/t.png#right-35)\n\n![](assets/u.png#right-35)\n", encoding="utf-8")
+    engine.record_requirements(pt, {"flagged_images": ["assets/t.png", "assets/u.png"]})
+    (pt / "swaps.json").write_text(json.dumps([
+        {"image": "assets/t.png", "text": "Power = 1 − β", "pure_text": True},
+        {"image": "assets/u.png", "text": "p = 0.031", "pure_text": True, "uncertain": ["0.031 or 0.081"]}]),
+        encoding="utf-8")
+    r = subprocess.run([sys.executable, str(BUILD_SCRIPT), "transcribe-check", str(pt / "draft.md"),
+                        "--swaps-json", str(pt / "swaps.json"), "--apply"], capture_output=True, text=True)
+    md = (pt / "draft.md").read_text(encoding="utf-8")
+    req = engine.question_requirements(pt, pt / "draft.md")
+    checks["pure_text_typed"] = "Power = 1 − β" in md and "transcribed-from: assets/t.png" in md
+    checks["pure_text_no_picture_question"] = req["per_part"]["C"] == 1 and "assets/t.png" not in req["flagged_images"]
+    checks["pure_text_doubt_still_asked"] = "u.png#right-35" in md and req["per_part"]["E"] == 1
+
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Gap Checks]      {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 13: Picture Gaps & Pure-Text Pictures", "passed": not failed,
+            "checks": {k: bool(v) for k, v in checks.items()}}
+
+
+def _word_documents() -> list:
+    """Names of the documents open in Word; asking a closed Word would launch it, so check first."""
+    if not engine._word_is_running():
+        return []
+    out = subprocess.run(["osascript", "-e", 'tell application "Microsoft Word" to get name of documents'],
+                         capture_output=True, text=True)
+    return sorted(x.strip() for x in out.stdout.strip().split(",") if x.strip() and x.strip() != "missing value")
+
+
+def test_situation_14_column_fit_in_word(work_root: Path) -> dict:
+    """
+    SITUATION 14 (opt-in, macOS + Word): column-fit finds a picture that jumped to the next column and moves the
+    next paragraph ahead of it; Word measurements never touch the user's open documents.
+    """
+    print("\n" + "=" * 72)
+    print("RUNNING SITUATION 14: Column-Bottom Gaps in Word (column-fit)")
+    print("=" * 72)
+    if not engine.WORD_APP_PATH.exists():
+        return _skipped("Situation 14", ["Microsoft Word"], reason="Word unavailable")
+    import random
+    d = work_root / "situation14_column_fit"
+    (d / "assets").mkdir(parents=True, exist_ok=True)
+    write_synthetic_png(d / "assets" / "big.png", 600, 600)
+    rnd = random.Random(1)
+    words = "relation schema tuple attribute key closure dependency normal form join query index table column value".split()
+    para = lambda n: " ".join(rnd.choice(words) for _ in range(n)) + "."
+    checks = {}
+    best = None
+    # Find a filler length that leaves a picture-sized gap at the bottom of column 1
+    for n in (18, 19, 20, 21):
+        rnd.seed(1)
+        lines = ["# Section A"] + [f"__P{i}__: " + para(40) for i in range(n)] + ["![](assets/big.png#full)"] + \
+                [f"__After{i}__: " + para(30) for i in range(2)] + [f"__Q{i}__: " + para(40) for i in range(6)]
+        draft = d / f"draft{n}.md"
+        draft.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        docs_before = _word_documents()
+        res = engine.column_fit(draft, d / f"out{n}.docx", pages=1, rounds=4)
+        checks.setdefault("user_documents_untouched", True)
+        checks["user_documents_untouched"] &= _word_documents() == docs_before
+        first = res.get("rounds", [{}])[0].get("column_ends", []) if not res.get("error") else []
+        if any(g["picture_jumped"] and g["blank_lines"] >= 1.5 for g in first):
+            best = (n, res, draft)
+            break
+    checks["found_column_gap"] = best is not None
+    if best:
+        n, res, draft = best
+        md = draft.read_text(encoding="utf-8")
+        checks["moved_text_ahead"] = bool(res["moves"]) and md.index("__After0__") < md.index("big.png")
+        last = res["rounds"][-1]["column_ends"]
+        checks["gap_filled"] = not any(g["picture_jumped"] == "assets/big.png" and g["blank_lines"] >= 1.5 for g in last)
+        checks["backup_kept"] = (d / f"draft{n}.pre-columnfit.md").exists()
+    # The page-fit measurement opens its own copy by name too
+    if best:
+        docs_before = _word_documents()
+        render = engine.render_page_fit(d / f"out{best[0]}.docx", 1)
+        checks["render_page_fit_works"] = render.get("renderer") == "microsoft_word"
+        checks["render_leaves_user_documents"] = _word_documents() == docs_before
+    failed = [k for k, v in checks.items() if not v]
+    print(f"  [Word Checks]     {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
+    return {"situation": "Situation 14: Column-Bottom Gaps in Word", "passed": not failed,
+            "checks": {k: bool(v) for k, v in checks.items()}}
+
+
 def _skipped(name: str, missing: list, reason: str = "missing local fixture(s)") -> dict:
     print(f"\n[SKIPPED] {name}: {reason}: {', '.join(str(m) for m in missing)}")
     return {"situation": name, "passed": True, "skipped": True, "reason": reason, "missing": [str(m) for m in missing]}
@@ -1478,8 +1663,10 @@ def main():
     results.append(test_situation_10_question_gate(work_root))
     results.append(test_situation_11_locate(work_root))
     results.append(test_situation_12_table_fit(work_root))
+    results.append(test_situation_13_picture_gaps_and_pure_text(work_root))
 
     if os.environ.get("CHEATSHEET_TEST_RENDER") == "1":
+        results.append(test_situation_14_column_fit_in_word(work_root))
         rebuilt = [Path(r["verification"]["docx_path"]) for r in results[:2] if "verification" in r]
         if rebuilt:
             results.append(test_render_calibration(rebuilt))
