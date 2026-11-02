@@ -1716,6 +1716,9 @@ def strip_md_formatting(text: str) -> str:
     return "".join(_token_inner_text(part) for part in TOKEN_RE.split(s) if part)
 
 
+FLOAT_WRAP_GAP_EMU = 57150   # distL/distR the builder writes on shorthand side floats (4.5 pt)
+
+
 def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto", target_pages: int = 1,
                             preset_override: dict = None) -> dict:
     """Simulate 4-column layout physics (including resolved floating image carry-over wrapping & tables).
@@ -1839,7 +1842,8 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         while rem_chars > 0:
             p_lines += 1
             if float_rem_lines > 0:
-                line_cap = max(16.0, cpl * (1.0 - float_width_ratio))
+                # Text beside a side picture also loses the 4.5 pt wrap gap (distL of a shorthand float)
+                line_cap = max(16.0, cpl * (1.0 - float_width_ratio - FLOAT_WRAP_GAP_EMU / COL_W_EMU))
                 float_rem_lines = max(0.0, float_rem_lines - 1.0)
             else:
                 line_cap = cpl
@@ -2402,10 +2406,17 @@ def table_cell_lines(cell_md: str, width_dxa: float, preset: dict, lang: str) ->
     return max(1.0, total)
 
 
+# TableGrid draws a 0.5 pt (sz=4) border above, between and below rows, and Word adds each to the row height.
+# Measured on a Word-made 2-page sheet: tables of 4-7 rows ran 0.4-0.6 lines over a border-free model,
+# = (rows + 1) x 0.5 pt / 7 pt.
+TABLE_BORDER_PT = 0.5
+
+
 def table_lines(rows: list, widths: list, preset: dict, lang: str) -> float:
-    """Body lines a whole table needs: every row is as tall as its tallest cell."""
+    """Body lines a whole table needs: every row is as tall as its tallest cell, plus the row borders."""
+    border_lines = (len(rows) + 1) * TABLE_BORDER_PT / (preset["line_dxa"] / 20.0) if rows else 0.0
     return sum(max(table_cell_lines(r[i] if i < len(r) else "", widths[i], preset, lang)
-                   for i in range(len(widths))) for r in rows)
+                   for i in range(len(widths))) for r in rows) + border_lines
 
 
 def _fit_total(widths: list, total: int = TABLE_TOTAL_W_DXA) -> list:
@@ -4628,11 +4639,45 @@ def measure_picture(img_path: Path, cx_emu: int, floor_pt: float, text_px: float
     return res
 
 
+def png_drawn_width_pt(img_path: Path):
+    """Width the picture was drawn at, from the PNG's pHYs (pixels per metre) chunk, or None. Figures saved by a
+    plotting tool (e.g. matplotlib savefig(dpi=600)) record it; screenshots record 72/144 dpi, which says nothing
+    about a drawn size, so only >= 200 dpi counts."""
+    data = Path(img_path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    i = data.find(b"pHYs", 8)
+    if i < 0 or data[i + 12] != 1:   # unit 1 = metre
+        return None
+    ppm = struct.unpack(">I", data[i + 4:i + 8])[0]
+    width_px = struct.unpack(">I", data[16:20])[0]
+    if ppm * 0.0254 < 200:
+        return None
+    return width_px / (ppm * 0.0254) * 72.0
+
+
+def drawn_figure_measure(width_pt: float, drawn_font_pt: float, drawn_width_pt: float, floor_pt: float) -> dict:
+    """Text size of a figure the agent drew itself, from the font size it drew with: Word scales the whole figure
+    by placed width / drawn width, so labels drawn at 6 pt on a 100 pt-wide figure placed 50 pt wide print at 3 pt.
+    Uses the drawn label size (not sub/superscripts, which body text also prints smaller)."""
+    col_pt = COL_W_EMU / float(EMU_PER_PT)
+    scale = width_pt / drawn_width_pt
+    need_pt = drawn_width_pt * floor_pt / drawn_font_pt * FIT_MARGIN
+    return {"printed_text_pt": round(drawn_font_pt * scale, 2), "readable_width_pt": round(need_pt, 1),
+            "readable_width_pct_of_column": round(100 * need_pt / col_pt),
+            "text_pt_at_full_column": round(drawn_font_pt * col_pt / drawn_width_pt, 2),
+            "drawn_width_pt": round(drawn_width_pt, 1), "placed_pct_of_drawn": round(100 * scale),
+            "measured_by": f"agent: drawn with {drawn_font_pt} pt labels, {round(drawn_width_pt, 1)} pt wide",
+            "confidence": "high"}
+
+
 def image_check(draft_path: Path, plan: dict = None, floor_pt: float = None, lang: str = "auto", pages: int = 1,
                 apply: bool = False, only: list = None) -> dict:
     """Measure the text in every picture of the draft, flag the pictures that need the user's decision, and
     (with apply=True, for the pictures named in `only`) resize them to the narrowest readable width.
-    plan: {"assets/x.png": {"text_px": 14, "no_text_to_read": true, "flag": "reason", "floor_pt": 4}}."""
+    plan: {"assets/x.png": {"text_px": 14, "no_text_to_read": true, "flag": "reason", "floor_pt": 4,
+                            "drawn_font_pt": 6, "drawn_width_pt": 120}} (drawn_*: a figure the agent drew itself;
+    drawn_width_pt defaults to the PNG's own dpi record)."""
     plan = plan or {}
     md_text = draft_path.read_text(encoding="utf-8")
     assets_base = draft_path.parent
@@ -4676,6 +4721,19 @@ def image_check(draft_path: Path, plan: dict = None, floor_pt: float = None, lan
         })
         if opts.get("no_text_to_read"):
             entry.update({"printed_text_pt": None, "readable_width_pt": None, "measured_by": "agent: no text to read"})
+        drawn_w = opts.get("drawn_width_pt") or png_drawn_width_pt(src)
+        if opts.get("drawn_font_pt"):
+            if drawn_w:
+                entry.update(drawn_figure_measure(entry["printed_width_pt"], float(opts["drawn_font_pt"]),
+                                                  float(drawn_w), img_floor))
+            else:
+                entry["drawn_note"] = ("drawn_font_pt given but the drawn width is unknown: save the figure with its "
+                                       "dpi (savefig(dpi=...)) or add drawn_width_pt; measured from pixels instead")
+        elif drawn_w and entry["printed_width_pt"] < 0.9 * drawn_w:
+            # A plotted figure placed narrower than it was drawn shrinks every label by the same ratio
+            entry["drawn_note"] = (f"drawn {round(drawn_w)} pt wide but placed {entry['printed_width_pt']} pt "
+                                   f"({round(100 * entry['printed_width_pt'] / drawn_w)}%): its labels print that much "
+                                   "smaller. Place it at its drawn width, or redraw it at the placed width")
 
         flags = []
         now_pt = entry.get("printed_text_pt")
@@ -4734,6 +4792,50 @@ def image_check(draft_path: Path, plan: dict = None, floor_pt: float = None, lan
             "check_by_looking": low_conf,
             "applied": applied, "backup_draft": str(backup) if backup else None,
             "lines_before": base_total, "images": images}
+
+
+def picture_review_page(draft_path: Path, check: dict) -> dict:
+    """One HTML page with every picture numbered (flagged ones first): shown at its printed size and enlarged,
+    with where it is in the user's files, the measured text size, the flags and the suggested change. The user
+    looks once and replies with the numbers they want changed (one Part C question for the whole page)."""
+    import html
+    work_dir = Path(draft_path).parent
+    out_dir = work_dir / "_review"
+    out_dir.mkdir(exist_ok=True)
+    entries = [e for e in check["images"] if not e.get("error")]
+    entries.sort(key=lambda e: (not e.get("flagged"), check["images"].index(e)))
+    cards, numbered = [], []
+    for n, e in enumerate(entries, 1):
+        try:
+            where = locate(draft_path, image=e["image"]).get("say", "")
+        except Exception:  # a missing source map must not stop the page
+            where = ""
+        numbered.append({"number": n, "image": e["image"], "flagged": bool(e.get("flagged"))})
+        w = e.get("printed_width_pt") or 50
+        text_pt = e.get("printed_text_pt")
+        facts = [f"printed {w} pt wide ({e.get('printed_width_pct_of_column')}% of column)",
+                 f"text prints at {text_pt} pt" if text_pt else "no text measured",
+                 f"measured: {e.get('measured_by')}"]
+        notes = [e.get("next_step") or ""] + ([e["drawn_note"]] if e.get("drawn_note") else [])
+        cards.append(
+            f'<div class="card{" flag" if e.get("flagged") else ""}"><h2>{n}. {html.escape(Path(e["image"]).name)}'
+            f'{" &mdash; " + html.escape(", ".join(e.get("flags", []))) if e.get("flags") else ""}</h2>'
+            f'<p class="where">{html.escape(where)}</p><div class="pics">'
+            f'<figure><img src="../{html.escape(e["image"])}" style="width:{w}pt"><figcaption>as printed</figcaption></figure>'
+            f'<figure><img src="../{html.escape(e["image"])}" style="width:{min(3 * w, 520)}pt"><figcaption>enlarged</figcaption></figure>'
+            f'</div><p>{html.escape(" · ".join(facts))}</p><p class="next">{html.escape(" ".join(notes))}</p></div>')
+    page = ("<!doctype html><meta charset='utf-8'><title>Picture review</title><style>"
+            "body{font:14px -apple-system,Segoe UI,sans-serif;margin:16px;background:#fff;color:#111}"
+            ".card{border:1px solid #ccc;border-radius:6px;padding:8px 12px;margin:10px 0}.flag{border-color:#c60}"
+            "h2{font-size:15px;margin:4px 0}.pics{display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap}"
+            "figure{margin:0}img{border:1px dashed #999;max-width:100%}figcaption{font-size:11px;color:#666}"
+            ".where{color:#555;margin:2px 0}.next{color:#a40}</style>"
+            "<h1>Pictures on your cheat sheet</h1><p>View at 100% zoom: the left copy is about the printed size. "
+            "Reply with the numbers you want changed and how (e.g. <i>3 bigger, 7 type it out</i>). "
+            f"Pictures 1&ndash;{sum(1 for x in numbered if x['flagged'])} are flagged.</p>" + "".join(cards))
+    path = out_dir / "pictures.html"
+    path.write_text(page, encoding="utf-8")
+    return {"review_page": str(path), "numbered": numbered}
 
 
 def _picture_next_step(e: dict, floor: float) -> str:
@@ -5017,12 +5119,15 @@ def question_gate(work_dir: Path, draft_path: Path = None) -> dict:
             rejected.append({"id": q.get("id"), "question": text[:120], "reason": reason})
             continue
         seen[_norm_q(text)] = q.get("id")
-        counted[q["part"]] = counted.get(q["part"], 0) + 1
         about = q.get("about") or ""
+        weight = 1
         if q["part"] == "C":
-            for img in req["flagged_images"]:
-                if about and (about in img or img in about):
-                    covered_images.add(img)
+            named = {Path(x.strip()).name for x in about.split(",") if x.strip()}
+            hits = [img for img in req["flagged_images"] if Path(img).name in named]
+            covered_images.update(hits)
+            # one review-page question (--about "a.png,b.png,...") counts once for each flagged picture it showed
+            weight = max(1, len(hits))
+        counted[q["part"]] = counted.get(q["part"], 0) + weight
         if q["part"] == "E":
             for d in req["doubts"]:
                 if about and (about in d or d.startswith(about)):
@@ -5506,10 +5611,13 @@ def main():
     p_ic = sub.add_parser("image-check", help="Measure the text in every picture, flag pictures that need a decision, resize")
     p_ic.add_argument("draft", type=Path)
     p_ic.add_argument("--plan-json", type=Path, default=None,
-                      help='{"assets/x.png": {"text_px": 14, "no_text_to_read": true, "flag": "why", "floor_pt": 4}}')
+                      help='{"assets/x.png": {"text_px": 14, "no_text_to_read": true, "flag": "why", "floor_pt": 4, '
+                           '"drawn_font_pt": 6}} (drawn_font_pt: smallest label size of a figure you drew yourself)')
     p_ic.add_argument("--floor-pt", type=float, default=None, help="Smallest readable printed font size (default 4.5 EN / 5 CN)")
     p_ic.add_argument("--apply", action="store_true", help="Resize the pictures named in --only to their readable width")
     p_ic.add_argument("--only", nargs="*", default=None, help="Pictures the user approved for resizing")
+    p_ic.add_argument("--review-page", action="store_true",
+                      help="Also write _review/pictures.html: every picture numbered, printed size + enlarged, for one review")
     p_ic.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
     p_ic.add_argument("--pages", type=int, default=1)
 
@@ -5667,6 +5775,8 @@ def main():
     elif args.cmd == "image-check":
         plan = json.loads(args.plan_json.read_text(encoding="utf-8")) if args.plan_json else None
         res = image_check(args.draft, plan, args.floor_pt, args.lang, args.pages, args.apply, args.only)
+        if args.review_page:
+            res["review"] = picture_review_page(args.draft, res)
         record_requirements(args.draft.parent, {"image_check_done": True, "flagged_images": res["flagged_images"],
                                                 "images_in_draft": res["images_checked"]})
         print(json.dumps(res, indent=2, ensure_ascii=False))

@@ -1193,6 +1193,37 @@ def test_situation_9_picture_readability(work_root: Path) -> dict:
         and ("lines_with_readable_picture" in sw or "cannot be readable" in sw["reason"])
     checks["transcribe_uncertain_not_applied"] = sw["needs_user_check"] and not tc["applied"]
 
+    # A figure the agent drew itself: 600 px saved at 600 dpi = drawn 72 pt wide with 6 pt labels. Placed at 20%
+    # of the column (38.5 pt) every label shrinks to 6 x 38.5 / 72 = 3.2 pt, below the 4.5 pt floor.
+    def with_dpi(path: Path, dpi: int):
+        data = path.read_bytes()
+        ppm = int(round(dpi / 0.0254))
+        body = b"pHYs" + struct.pack(">IIB", ppm, ppm, 1)
+        chunk = struct.pack(">I", 9) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+        path.write_bytes(data[:33] + chunk + data[33:])
+    d3 = d / "drawn"
+    (d3 / "assets").mkdir(parents=True, exist_ok=True)
+    write_drawn_png(d3 / "assets" / "fig.png", 600, 300, chart[:12])
+    with_dpi(d3 / "assets" / "fig.png", 600)
+    write_drawn_png(d3 / "assets" / "shot.png", 600, 300, chart[:12])
+    with_dpi(d3 / "assets" / "shot.png", 144)
+    checks["drawn_width_from_dpi"] = abs(engine.png_drawn_width_pt(d3 / "assets" / "fig.png") - 72.0) < 0.5 \
+        and engine.png_drawn_width_pt(d3 / "assets" / "shot.png") is None
+    (d3 / "draft.md").write_text("# F\n![](assets/fig.png#right-20) Text beside the figure.\n"
+                                 "# S\n![](assets/shot.png#right-20) Text beside the screenshot.\n", encoding="utf-8")
+    plain = {e["image"]: e for e in engine.image_check(d3 / "draft.md")["images"]}
+    checks["drawn_note_when_placed_narrower"] = "placed" in (plain["assets/fig.png"].get("drawn_note") or "") \
+        and not plain["assets/shot.png"].get("drawn_note")
+    ic3 = engine.image_check(d3 / "draft.md", {"fig.png": {"drawn_font_pt": 6}})
+    fig = next(e for e in ic3["images"] if e["image"] == "assets/fig.png")
+    checks["drawn_font_sets_printed_size"] = abs(fig["printed_text_pt"] - 6 * fig["printed_width_pt"] / 72.0) < 0.05 \
+        and "3_unreadable" in fig["flags"] and abs(fig["readable_width_pt"] - 72 * 4.5 / 6 * 1.05) < 0.5 \
+        and fig["measured_by"].startswith("agent: drawn with 6")
+    rv = engine.picture_review_page(d3 / "draft.md", ic3)
+    page = Path(rv["review_page"]).read_text(encoding="utf-8")
+    checks["review_page_numbers_flagged_first"] = len(rv["numbered"]) == 2 and rv["numbered"][0]["flagged"] \
+        and page.count('class="card') == 2 and 'src="../assets/fig.png"' in page and "as printed" in page
+
     failed = [k for k, v in checks.items() if not v]
     print(f"  [Picture Checks]  {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
     return {"situation": "Situation 9: Picture Readability, Resize & Split", "passed": not failed,
@@ -1301,6 +1332,23 @@ def test_situation_10_question_gate(work_root: Path) -> dict:
     (w / engine.QUESTIONS_FILE).write_text(json.dumps(log), encoding="utf-8")
     g_old = engine.question_gate(w, w / "draft.md")
     checks["old_waiver_counts_for_c_only"] = g_old["waived_parts"] == ["C"] and not g_old["passed"]
+
+    # One review-page question about several pictures counts once for each picture it showed; a vague
+    # --about ("png") covers none
+    rv_dir = d / "review_page"
+    rv_dir.mkdir()
+    (rv_dir / "draft.md").write_text(draft.read_text(encoding="utf-8"), encoding="utf-8")
+    engine.record_requirements(rv_dir, json.loads((d / engine.REQUIREMENTS_FILE).read_text(encoding="utf-8")))
+    qv = engine.log_question(rv_dir, "C", "Pictures 1-6 are on the review page: which numbers should change?",
+                             "png")["logged"]["id"]
+    engine.log_question(rv_dir, qid=qv, answer="none")
+    checks["vague_about_covers_nothing"] = engine.question_gate(rv_dir, rv_dir / "draft.md")["answered"]["C"] == 1
+    qb = engine.log_question(rv_dir, "C", "On the review page (pictures 1-6), which numbers do you want changed?",
+                             ",".join(imgs))["logged"]["id"]
+    engine.log_question(rv_dir, qid=qb, answer="3 bigger, the rest fine")
+    g_rv = engine.question_gate(rv_dir, rv_dir / "draft.md")
+    checks["review_question_covers_each_picture"] = g_rv["answered"]["C"] == 7 \
+        and not any("Flagged pictures" in x for x in g_rv["shortfall"])
 
     failed = [k for k, v in checks.items() if not v]
     print(f"  [Gate Checks]     {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
@@ -1429,7 +1477,9 @@ def test_situation_12_table_fit(work_root: Path) -> dict:
     checks["estimate_reports_saving"] = before["table_fit_savings"] and before["table_fit_savings"][0]["lines_saved"] >= 5
     rep = engine.table_fit(draft)
     t = rep["tables"][0]
-    checks["fit_saves_lines"] = t["lines_now"] == 11 and t["lines_best"] == 5 and t["widths_best"][0] < t["widths_best"][1]
+    # 4 rows (header + 3) of 0.5 pt borders: 5 x 0.5 / 7 = 0.36 lines on top of the text lines
+    border = round(5 * engine.TABLE_BORDER_PT / 7.0, 2)
+    checks["fit_saves_lines"] = abs(t["lines_now"] - (11 + border)) <= 0.05 and abs(t["lines_best"] - (5 + border)) <= 0.05 and t["widths_best"][0] < t["widths_best"][1]
     checks["fit_widths_sum_to_column"] = sum(t["widths_best"]) == engine.TABLE_TOTAL_W_DXA
     checks["no_word_broken"] = all(engine._wrapped_lines(w, engine._cell_capacity(t["widths_best"][0], en), "en") == 1
                                    for w in ("Safety", "stock", "EOQ", "ROP"))

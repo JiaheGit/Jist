@@ -64,7 +64,7 @@ python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answe
 | :--- | :--- | :--- |
 | **A** | Structure: order, repeats, notes to the AI | 1 per check with findings (`outline` order issues, `outline` notes to the AI, `redundancy` repeats), **at least 2** |
 | **B** | Rewriting & highlighting, shown in batches of up to 4 sections | sections ÷ 4 rounded up, **at least 2** (a section = a heading at the draft's top heading level) |
-| **C** | Flagged pictures (`image-check`) | **1 per flagged picture**, each logged with `--about <picture>` (pure-text pictures typed with `"pure_text": true` are not counted) |
+| **C** | Flagged pictures (`image-check`) | **1 per flagged picture**, each logged with `--about <picture>` (pure-text pictures typed with `"pure_text": true` are not counted). One question on the `--review-page` page with `--about "<pic1>,<pic2>,..."` counts once per picture listed |
 | **D** | Page budget | 1 (page count) + 1 per 8 abbreviation candidates (at least 1) + 1 per 20 lines over budget + 1 if under 85% of the budget |
 | **E** | Doubts (`"uncertain"` entries in `transcribe-check` / `split-image`, and any other doubt you log) | **1 per doubt**, no upper limit |
 | **Total** | | A+B+C+D+E, **at least 8** |
@@ -336,6 +336,9 @@ Pictures with no text (`no text`), and readable pictures that are not oversized 
    "assets/flow.png": {"flag": "box labels are tiny but were not measured"}}
   ```
   `text_px` = ink height in pixels of one line of the smallest essential text (from the top of its tallest letter to the bottom of its lowest one; the report gives the picture's pixel size and example boxes `[left, top, right, bottom]` for each measured size to compare with). `no_text_to_read` = a photo or decoration. `flag` adds a flag you found by looking. You may add flags; **never remove a flag the engine raised without asking the user.**
+- **Figures you drew yourself** (redrawn diagrams, plots): the pixel measurement counts sub/superscripts as the smallest text, so give the label size you drew with instead: `{"assets/k_graph.png": {"drawn_font_pt": 5.5}}` (the smallest normal label, not subscripts). The engine then computes the printed size exactly: drawn font × placed width ÷ drawn width. The drawn width comes from the PNG's dpi record (save with `savefig(dpi=600)`), or add `"drawn_width_pt"`. Rules when drawing: set the figure size to the width you will place it at, smallest label ≥ the floor + 0.5 pt, and place it at that width. A `drawn_note` in the report means a plotted figure is placed narrower than it was drawn: every label shrinks by that ratio (a real run placed figures at 55-75% of their drawn width, so 5.5 pt labels printed at about 3 pt). Fix the width or redraw; never declare a figure "readable" without this check.
+
+**Step 1c. One review page instead of one question per picture.** When there are more than a few pictures, or the user asked for fewer picture questions, add `--review-page` to `image-check`. It writes `<work_dir>/_review/pictures.html`: every picture numbered (flagged ones first), shown at its printed size and enlarged, with where it is in the user's files, the printed text size, the flags and the suggested change. Give the user the `file://` link and ask one Part C question listing the numbers ("Pictures 1-14 are on the review page; 1-9 print below 4.5 pt. Which numbers should change, and how?"). Log it with `--about` set to the comma-separated picture paths shown on the page: it then counts once for each of those pictures. Follow up only on the numbers the user names.
 
 **Step 2. For each flagged picture, take the first option that works, in this order:**
 
