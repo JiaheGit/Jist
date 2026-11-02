@@ -119,10 +119,12 @@ DEFAULT_STYLE = {
 STYLE = json.loads(json.dumps(DEFAULT_STYLE))
 
 
-def load_style_profile(path=None) -> dict:
+def load_style_profile(path=None, mono: bool = False) -> dict:
     """Merge a user style.json onto DEFAULT_STYLE and make it the active STYLE.
 
     A role may be given as a partial dict ({"color": "156082"}) or as "off" (renders as plain black).
+    mono=True (black-and-white print) then sets every role's colour to black; bold/italic/underline stay, so the
+    roles remain distinguishable on paper. Pictures are not changed.
     """
     global STYLE
     style = json.loads(json.dumps(DEFAULT_STYLE))
@@ -136,6 +138,9 @@ def load_style_profile(path=None) -> dict:
             elif isinstance(spec, dict):
                 for k, v in spec.items():
                     style[role][k] = v.upper().lstrip("#") if k == "color" else bool(v)
+    if mono:
+        for spec in style.values():
+            spec["color"] = COLOR_BLACK
     STYLE = style
     return style
 
@@ -2347,7 +2352,10 @@ def split_table_row(row_line: str) -> list:
     return [c.strip() for c in re.split(r"(?<!\\)\|", inner)]
 
 
-TABLE_CELL_MARGIN_DXA = 216   # left + right cell padding of the template's TableNormal style (108 + 108)
+# Word's default cell padding (108 dxa = 0.19 cm each side) eats ~22% of a 960-dxa column, so short entries
+# such as "-1" wrap. build writes 30 dxa each side (<w:tblCellMar>); the line model uses the same number.
+TABLE_CELL_SIDE_DXA = 30
+TABLE_CELL_MARGIN_DXA = 2 * TABLE_CELL_SIDE_DXA   # left + right padding of every cell the builder writes
 TABLE_MIN_COL_DXA = 400        # narrowest column: about 4 characters of text after the padding
 # Body text is calibrated as characters / line, which already absorbs the space lost at the end of each wrapped
 # line (half a word on average). Cells are wrapped word by word, so they use the raw width per character.
@@ -2522,6 +2530,9 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
     tblW = ET.SubElement(tblPr, f"{{{NS['w']}}}tblW")
     tblW.set(f"{{{NS['w']}}}w", "0")
     tblW.set(f"{{{NS['w']}}}type", "auto")
+    tblCellMar = ET.SubElement(tblPr, f"{{{NS['w']}}}tblCellMar")   # schema order: before tblLook
+    for side, width in (("top", 0), ("left", TABLE_CELL_SIDE_DXA), ("bottom", 0), ("right", TABLE_CELL_SIDE_DXA)):
+        ET.SubElement(tblCellMar, f"{{{NS['w']}}}{side}", {f"{{{NS['w']}}}w": str(width), f"{{{NS['w']}}}type": "dxa"})
     tblLook = ET.SubElement(tblPr, f"{{{NS['w']}}}tblLook", {
         f"{{{NS['w']}}}val": "04A0",
         f"{{{NS['w']}}}firstRow": "1",
@@ -3961,14 +3972,24 @@ def word_paragraph_positions(docx_path: Path) -> dict:
                 if _word_is_running():
                     break
                 time.sleep(0.5)
-        proc = subprocess.run(["osascript", "-e", _WORD_POSITIONS_SCRIPT, str(tmp_docx), name,
-                               "1" if started_here else "0"], capture_output=True, text=True, timeout=660)
+        for attempt in range(3):
+            proc = subprocess.run(["osascript", "-e", _WORD_POSITIONS_SCRIPT, str(tmp_docx), name,
+                                   "1" if started_here else "0"], capture_output=True, text=True, timeout=660)
+            # -1712 "AppleEvent timed out" / -2700 / -609 / -600 "isn't running": Word was busy opening or
+            # quitting. Seen twice in a real run; one retry after a pause usually succeeds.
+            if proc.returncode == 0 or not any(c in proc.stderr for c in ("-1712", "-2700", "-609", "-600")):
+                break
+            time.sleep(5)
+            if not _word_is_running():
+                subprocess.run(["open", "-g", "-j", "-a", str(WORD_APP_PATH)], capture_output=True, timeout=60)
+                time.sleep(5)
     except subprocess.TimeoutExpired:
         return {"error": "Microsoft Word did not respond"}
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
     if proc.returncode != 0:
-        return {"error": f"Word automation failed: {proc.stderr.strip()[:300]}"}
+        return {"error": f"Word automation failed after 3 tries: {proc.stderr.strip()[:300]}. No text was moved; "
+                         "use gap-check (no Word) for the likely gaps, or verify --render for the page count"}
     margin_pt, pitch_pt = MARGIN_DXA / 20.0, (COL_W_DXA + COL_SPACE_DXA) / 20.0
     # +2 pt: Word puts a column's first character a fraction of a point left of the computed column edge
     col = lambda h: min(COLS_NUM, max(1, int((h - margin_pt + 2.0) // pitch_pt) + 1))
@@ -4975,7 +4996,7 @@ def question_gate(work_dir: Path, draft_path: Path = None) -> dict:
     req = question_requirements(work_dir, draft_path)
     log = _load_json(work_dir / QUESTIONS_FILE, {"questions": []})
     counted = {p: 0 for p in PARTS}
-    covered_images, covered_doubts, rejected, seen = set(), set(), [], set()
+    covered_images, covered_doubts, rejected, seen = set(), set(), [], {}
     for q in log.get("questions", []):
         text = (q.get("question") or "").strip()
         ans = (q.get("answer") or "").strip()
@@ -4990,11 +5011,12 @@ def question_gate(work_dir: Path, draft_path: Path = None) -> dict:
         elif _norm_q(ans) == _norm_q(text):
             reason = "answer repeats the question"
         elif _norm_q(text) in seen:
-            reason = "duplicate of an earlier question"
+            reason = (f"same wording as {seen[_norm_q(text)]}, which already counts; ask about something new, "
+                      "or attach a follow-up answer to that question with --id")
         if reason:
             rejected.append({"id": q.get("id"), "question": text[:120], "reason": reason})
             continue
-        seen.add(_norm_q(text))
+        seen[_norm_q(text)] = q.get("id")
         counted[q["part"]] = counted.get(q["part"], 0) + 1
         about = q.get("about") or ""
         if q["part"] == "C":
@@ -5005,35 +5027,59 @@ def question_gate(work_dir: Path, draft_path: Path = None) -> dict:
             for d in req["doubts"]:
                 if about and (about in d or d.startswith(about)):
                     covered_doubts.add(d)
+    waivers = _waivers(log)
+    waived = {p for w in waivers for p in w["parts"]}
     shortfall = []
     for p, need in req["per_part"].items():
-        if counted.get(p, 0) < need:
+        if p not in waived and counted.get(p, 0) < need:
             shortfall.append(f"Part {p} ({PARTS[p]}): {counted.get(p, 0)} answered, needs {need}")
     total = sum(counted.values())
-    if total < req["total"]:
-        shortfall.append(f"Total: {total} answered, needs {req['total']}")
-    uncovered_images = [i for i in req["flagged_images"] if i not in covered_images]
+    # A waived part drops out of the total too, but never below the floor: a waiver can not skip the gate
+    required_total = max(QUESTION_FLOOR, sum(n for p, n in req["per_part"].items() if p not in waived))
+    if total < required_total:
+        shortfall.append(f"Total: {total} answered, needs {required_total}"
+                         + (f" (parts {', '.join(sorted(waived))} waived; the floor of {QUESTION_FLOOR} still applies)"
+                            if waived else ""))
+    uncovered_images = [i for i in req["flagged_images"] if i not in covered_images] if "C" not in waived else []
     if uncovered_images:
         shortfall.append("Flagged pictures with no answered question about them (log with --about <image>): "
                          + ", ".join(uncovered_images))
-    uncovered_doubts = [d for d in req["doubts"] if d not in covered_doubts]
+    uncovered_doubts = [d for d in req["doubts"] if d not in covered_doubts] if "E" not in waived else []
     if uncovered_doubts:
         shortfall.append("Doubts never asked about (log with --about '<doubt text>'): " + "; ".join(uncovered_doubts))
-    shortfall += req["missing_steps"]
-    waiver = log.get("waiver")
+    shortfall += [m for m in req["missing_steps"] if not ("C" in waived and "image-check" in m)]
     passed = not shortfall
-    return {"passed": passed or bool(waiver), "status": "passed" if passed else ("waived" if waiver else "refused"),
-            "waiver": waiver, "required": req["per_part"], "required_total": req["total"],
-            "answered": counted, "answered_total": total, "shortfall": shortfall, "rejected_questions": rejected}
+    used_waiver = any(counted.get(p, 0) < req["per_part"][p] for p in waived)
+    return {"passed": passed, "status": ("passed_with_waiver" if used_waiver else "passed") if passed else "refused",
+            "waived_parts": sorted(waived), "waivers": waivers, "required": req["per_part"],
+            "required_total": required_total, "answered": counted, "answered_total": total,
+            "shortfall": shortfall, "rejected_questions": rejected}
 
 
-def waive_questions(work_dir: Path, user_quote: str) -> dict:
-    """Record the user's own words asking not to be asked. Only for an explicit user request."""
+def _waivers(log: dict) -> list:
+    """Waivers in questions.json, each {"parts", "user_quote", "at"}. An old whole-gate waiver (no parts) now
+    covers Part C only: whole-gate waivers let agents skip every question, so they are no longer accepted."""
+    out = [w for w in log.get("waivers", []) if w.get("parts")]
+    old = log.get("waiver")
+    if old:
+        out.append({**old, "parts": ["C"], "note": "old whole-gate waiver, now counted for Part C only"})
+    return out
+
+
+def waive_questions(work_dir: Path, user_quote: str, parts: list) -> dict:
+    """Record the user's own words asking not to be asked about some parts (e.g. C = pictures).
+    Only for an explicit user request; only the named parts are waived and the total floor still applies."""
+    parts = sorted({p.upper() for p in parts or []})
+    bad = [p for p in parts if p not in PARTS]
+    if not parts or bad:
+        return {"error": f"name the waived part(s) with --waive-part, one of {list(PARTS)}"
+                         + (f" (unknown: {bad})" if bad else "")}
     path = Path(work_dir) / QUESTIONS_FILE
     log = _load_json(path, {"questions": []})
-    log["waiver"] = {"user_quote": user_quote, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    waiver = {"parts": parts, "user_quote": user_quote, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    log.setdefault("waivers", []).append(waiver)
     path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
-    return log["waiver"]
+    return waiver
 
 
 # ============================================================================
@@ -5369,7 +5415,13 @@ def main():
     p_bld.add_argument("--style", type=Path, default=None,
                        help="Colour-scheme overrides (default: style.json next to draft.md, if present)")
     p_bld.add_argument("--waive-questions", default=None, metavar="USER_QUOTE",
-                       help="ONLY when the user explicitly said not to be asked: their exact words. Recorded in questions.json")
+                       help="ONLY when the user explicitly said not to be asked about something: their exact words. "
+                            "Needs --waive-part; recorded in questions.json")
+    p_bld.add_argument("--waive-part", action="append", default=[], metavar="PART",
+                       help="Part the user's words waive (A-E, repeatable), e.g. C for 'don't ask about pictures'. "
+                            "The other parts and the total floor of 8 answered questions still apply")
+    p_bld.add_argument("--mono", action="store_true",
+                       help="Black-and-white print: every text colour black (bold/italic/underline kept)")
 
     # 7. verify
     p_ver = sub.add_parser("verify", help="Verify generated .docx structure, page fit, images, and tables")
@@ -5380,6 +5432,7 @@ def main():
     p_ver.add_argument("--render", action="store_true",
                        help="Also lay the file out in Microsoft Word (macOS) to measure real page fit; opens Word in the background")
     p_ver.add_argument("--style", type=Path, default=None, help="style.json the sheet was made with")
+    p_ver.add_argument("--mono", action="store_true", help="The sheet was built with --mono")
 
     # 7b. restyle-docx
     p_rs = sub.add_parser("restyle-docx", help="Highlight-only edit of a finished .docx (text and layout untouched)")
@@ -5542,8 +5595,12 @@ def main():
             "post_condense_estimate": est,
         }, indent=2))
     elif args.cmd == "build":
-        if args.waive_questions:
-            waive_questions(args.draft.parent, args.waive_questions)
+        if args.waive_questions or args.waive_part:
+            w = waive_questions(args.draft.parent, args.waive_questions, args.waive_part)
+            if "error" in w or not args.waive_questions:
+                print(json.dumps({"build_refused": True, "why": w.get("error") or
+                                  "--waive-part needs --waive-questions with the user's own words"}, indent=2))
+                sys.exit(2)
         gate = question_gate(args.draft.parent, args.draft)
         if not gate["passed"]:
             print(json.dumps({"build_refused": True,
@@ -5551,16 +5608,16 @@ def main():
                                      "questions (log them with log-question), then build again.",
                               "question_gate": gate}, indent=2, ensure_ascii=False))
             sys.exit(2)
-        load_style_profile(args.style or (args.draft.parent / "style.json"))
+        load_style_profile(args.style or (args.draft.parent / "style.json"), mono=args.mono)
         res = compile_draft_to_docx(args.draft, args.out_docx, args.template, args.lang, args.pages)
-        res["question_gate"] = {k: gate[k] for k in ("status", "answered_total", "required_total", "waiver")}
+        res["question_gate"] = {k: gate[k] for k in ("status", "answered_total", "required_total", "waived_parts")}
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "restyle-docx":
         load_style_profile(args.style)
         res = restyle_docx(args.docx, args.out_docx, json.loads(args.spec_json.read_text(encoding="utf-8")), args.dry_run)
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "verify":
-        load_style_profile(args.style)
+        load_style_profile(args.style, mono=args.mono)
         res = verify_docx(args.docx, args.pages, args.expected_images, args.expected_tables, render=args.render)
         print(json.dumps(res, indent=2))
         if not res["all_passed"]:

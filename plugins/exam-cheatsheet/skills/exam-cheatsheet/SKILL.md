@@ -32,7 +32,7 @@ The user learns by deciding. A sheet built on your guesses is your sheet, not th
 6. Stating a guess as a fact, e.g. typing an unclear digit without listing it as a doubt.
 7. Acting first and asking afterwards ("I removed X, hope that's OK").
 8. Skipping a checkpoint because the result "looked fine", or because a part needs "only" one question.
-9. Building with `--waive-questions` unless the user said, in this conversation, that they do not want to be asked. Quote their exact words.
+9. Building with `--waive-questions` unless the user said, in this conversation, that they do not want to be asked about something. Quote their exact words and waive only the part(s) those words cover with `--waive-part` (e.g. "ask less about pictures" → `--waive-part C` only). There is no whole-gate waiver: the other parts and the floor of 8 answered questions still apply.
 10. Asking about something without saying where it is. "Merge the two CLT paragraphs?" or "Is this digit a 3 or an 8?" makes the user hunt through their notes. Draft line numbers and `assets/image7.png` mean nothing to them either.
 
 ### 3. How to ask a question that counts
@@ -127,6 +127,7 @@ The scheme above (black body, blue `#215E99` headers, blue underline key phrases
    Roles: `heading` (`## …`, `## Lead::`, `[blue-b:…]`), `key_phrase` (`++…++`), `concept` (`***…***`), `label` (`__…__`). Fields: `color`, `bold`, `italic`, `underline`; `"off"` renders the role as plain black. `build`, `estimate` and `verify --style` all read it.
 2. **Read the request literally.** "Cancel / remove X" means X becomes plain black text. It does not mean moving X to another colour or to bold. A colour named "for titles" is for titles only; never reuse it for body phrases, or the titles stop standing out.
 3. Say in one line what you changed, and keep the override for the rest of the sheet (and later edits) until the user changes it again.
+4. **Black-and-white print.** If the user prints in mono (or wants both a colour and a mono copy), build the mono copy with `build --mono` (and `verify --mono`): every text colour becomes black, bold/italic/underline stay so the roles still differ. Pictures are not changed. No separate `style.json` is needed.
 
 ### Highlight-only mode (the sheet is already written)
 When the user says the content is final ("skip content modification", "only highlight / adjust colour"), the sheet is a finished `.docx`, often with its own fonts and banners:
@@ -264,6 +265,7 @@ The engine only deletes a fixed list of filler phrases ("it is important to note
 4. Merge short sentences about the same concept into one paragraph joined with `;`.
 5. Shorten only common words yourself ("operation" → "op", "maximum" → "max"). A subject-specific abbreviation is a Level-2 abbreviation: propose it in Phase 2, do not apply it.
 6. Never drop a concept here. Removing content is pruning (Phase 3) and needs the user's approval.
+7. **Methods and recipes go in a table, with a symbol key.** Steps, model recipes and "which formula when" content read better as a pattern table (situation → formula → what each symbol means) than as running text. Under the table add one line defining every symbol the table uses (e.g. `c_ij = cost of shipping one unit from i to j; x_ij = units shipped`). A symbol a student has to guess is a lost mark.
 
 **C. Show and get approval (Part B questions).** Work in batches of up to 4 sections. For each batch show *before → after*, run `estimate` before and after to report the lines saved, and ask at least one specific question about the batch (e.g. "Batch 2: keep ***CLT*** orange and underline ++σ/√n++, or underline ++n ≥ 30++ instead?"). The first batch must also ask the user to approve the list of orange concepts and underlined phrases. Apply only what the user approves. If the user says "do all sections without asking", apply them, list what you changed, and note that this does not waive the other parts unless they said so for the whole sheet.
 
@@ -433,7 +435,7 @@ Fix any `style_diagnostics.style_warnings` (bullet wall, too many key phrases, t
    ```
    `build` compiles the draft exactly as approved and never restyles it. It reports `missing_images` if any image file was not found.
    - **Column-bottom gaps (macOS + Word).** A picture too tall for what is left of a column jumps to the next one and leaves the bottom blank. After asking the user once whether Word may be used, build with `python3 "<skill_dir>/scripts/build.py" column-fit "<work_dir>/draft.md" -o "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>` instead of `build`. It builds, lays the sheet out in Word (on a copy, opened by name, never touching the user's open documents), moves the paragraph after the jumped picture ahead of it (same section only), keeps a move only if the blank shrinks, and rebuilds. `draft.md` keeps the moves (`draft.pre-columnfit.md` saved). Tell the user which paragraphs moved and which gaps could not be filled.
-   - **Question gate.** `build` first runs `question-gate`. If too few questions were answered it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. Do not work around it: ask the missing questions, log them, build again. Only if the user told you in this conversation not to be asked, add `--waive-questions "<their exact words>"`; the waiver is stored in `questions.json` and the build output shows `"status": "waived"`.
+   - **Question gate.** `build` first runs `question-gate`. If too few questions were answered it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. Do not work around it: ask the missing questions, log them, build again. Only if the user told you in this conversation not to be asked about something, add `--waive-questions "<their exact words>" --waive-part <A-E>` for just the part(s) their words cover (repeat `--waive-part` for several). The waiver is stored in `questions.json`; every other part and the floor of 8 answered questions still apply, and the build output shows `"status": "passed_with_waiver"` and `waived_parts`.
 2. Verify:
    ```bash
    python3 "<skill_dir>/scripts/build.py" verify "<pwd>/<CheatSheet_Name>.docx" --pages <target_pages>

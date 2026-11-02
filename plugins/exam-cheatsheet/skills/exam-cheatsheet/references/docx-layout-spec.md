@@ -30,7 +30,7 @@
   - Prevents left+right corridor pinches across consecutive short paragraphs by aligning overlapping shorthand floats to the same side (`active_side`), staggering `offV`, and clamping `offV + cy` before `<w:tbl>` tables.
 
 ## 5. Auto-Proportioned Tables (`w:tbl`)
-- Tables use `<w:tblStyle w:val="TableGrid"/>`.
+- Tables use `<w:tblStyle w:val="TableGrid"/>` with `<w:tblCellMar>` 30 dxa left/right, 0 top/bottom (Word's default 108 dxa each side eats ~22% of a 960-dxa column). The line model uses the same padding.
 - Total grid width across all columns of any table inside a cheat-sheet column MUST equal `3840 dxa`.
 - You can specify explicit column widths in `draft.md` via `<!-- table-cols: 1075,2765 -->` right above a Markdown table, or let `scripts/build.py` automatically proportion column widths based on cell text lengths.
 

@@ -1268,8 +1268,39 @@ def test_situation_10_question_gate(work_root: Path) -> dict:
     run = lambda *a: subprocess.run([sys.executable, str(BUILD_SCRIPT), *a], capture_output=True, text=True)
     r1 = run("build", str(cli / "draft.md"), "-o", str(cli / "x.docx"))
     checks["cli_build_refused"] = r1.returncode == 2 and '"build_refused": true' in r1.stdout and not (cli / "x.docx").exists()
+    # A waiver must name the part(s) it covers; "don't ask me, just build" can not switch the whole gate off
     r2 = run("build", str(cli / "draft.md"), "-o", str(cli / "x.docx"), "--waive-questions", "don't ask me, just build")
-    checks["cli_build_waived"] = r2.returncode == 0 and (cli / "x.docx").exists() and '"waived"' in r2.stdout
+    checks["cli_whole_gate_waiver_refused"] = r2.returncode == 2 and "--waive-part" in r2.stdout \
+        and not (cli / "x.docx").exists()
+    r3 = run("build", str(cli / "draft.md"), "-o", str(cli / "x.docx"), "--waive-questions", "don't ask me",
+             *[a for p in "ABCDE" for a in ("--waive-part", p)])
+    checks["waiving_every_part_keeps_floor_8"] = r3.returncode == 2 and "needs 8" in r3.stdout
+
+    # Scoped waiver: "ask less about pictures" waives Part C only; every other part is still enforced
+    w = d / "waive_pictures"
+    w.mkdir()
+    (w / "draft.md").write_text(draft.read_text(encoding="utf-8"), encoding="utf-8")
+    engine.record_requirements(w, json.loads((d / engine.REQUIREMENTS_FILE).read_text(encoding="utf-8")))
+    log = json.loads((d / engine.QUESTIONS_FILE).read_text(encoding="utf-8"))
+    log["questions"] = [q for q in log["questions"] if q["part"] != "C"]
+    (w / engine.QUESTIONS_FILE).write_text(json.dumps(log), encoding="utf-8")
+    checks["pictures_unasked_refused"] = not engine.question_gate(w, w / "draft.md")["passed"]
+    rw = run("build", str(w / "draft.md"), "-o", str(w / "x.docx"), "--waive-questions",
+             "Ask less questions about how to tackle image", "--waive-part", "C")
+    gate_w = engine.question_gate(w, w / "draft.md")
+    checks["cli_build_waives_part_c_only"] = rw.returncode == 0 and (w / "x.docx").exists() \
+        and gate_w["status"] == "passed_with_waiver" and gate_w["waived_parts"] == ["C"]
+    log = json.loads((w / engine.QUESTIONS_FILE).read_text(encoding="utf-8"))
+    log["questions"] = [q for q in log["questions"] if q["part"] != "B"]
+    (w / engine.QUESTIONS_FILE).write_text(json.dumps(log), encoding="utf-8")
+    checks["other_parts_still_enforced"] = any(x.startswith("Part B") for x in
+                                               engine.question_gate(w, w / "draft.md")["shortfall"])
+    # An old whole-gate waiver ({"waiver": {...}} with no parts) now counts for Part C only
+    log.pop("waivers")
+    log["waiver"] = {"user_quote": "old", "at": "2026-11-02T00:00:00"}
+    (w / engine.QUESTIONS_FILE).write_text(json.dumps(log), encoding="utf-8")
+    g_old = engine.question_gate(w, w / "draft.md")
+    checks["old_waiver_counts_for_c_only"] = g_old["waived_parts"] == ["C"] and not g_old["passed"]
 
     failed = [k for k, v in checks.items() if not v]
     print(f"  [Gate Checks]     {len(checks) - len(failed)}/{len(checks)} passed" + (f"; FAILED: {failed}" if failed else ""))
@@ -1398,7 +1429,7 @@ def test_situation_12_table_fit(work_root: Path) -> dict:
     checks["estimate_reports_saving"] = before["table_fit_savings"] and before["table_fit_savings"][0]["lines_saved"] >= 5
     rep = engine.table_fit(draft)
     t = rep["tables"][0]
-    checks["fit_saves_lines"] = t["lines_now"] == 12 and t["lines_best"] == 5 and t["widths_best"][0] < t["widths_best"][1]
+    checks["fit_saves_lines"] = t["lines_now"] == 11 and t["lines_best"] == 5 and t["widths_best"][0] < t["widths_best"][1]
     checks["fit_widths_sum_to_column"] = sum(t["widths_best"]) == engine.TABLE_TOTAL_W_DXA
     checks["no_word_broken"] = all(engine._wrapped_lines(w, engine._cell_capacity(t["widths_best"][0], en), "en") == 1
                                    for w in ("Safety", "stock", "EOQ", "ROP"))
@@ -1408,7 +1439,23 @@ def test_situation_12_table_fit(work_root: Path) -> dict:
         [l for l in after_md.splitlines() if not l.startswith("<!--")] == [l for l in table.splitlines() if not l.startswith("<!--")] \
         and (d / "draft.pre-table-fit.md").exists()
     after = engine.estimate_markdown_lines(after_md, d, "en", 1)
-    checks["estimate_drops"] = before["total_lines"] - after["total_lines"] == 7 and not after["table_fit_savings"]
+    checks["estimate_drops"] = before["total_lines"] - after["total_lines"] == 6 and not after["table_fit_savings"]
+    # The built table carries the same small cell padding the line model assumes (30 dxa each side)
+    docx = d / "table.docx"
+    engine.compile_draft_to_docx(draft, docx, engine.DEFAULT_TEMPLATE, "en", 1)
+    xml = zipfile.ZipFile(docx).read("word/document.xml").decode("utf-8")
+    side = engine.TABLE_CELL_SIDE_DXA
+    checks["built_table_small_padding"] = engine.TABLE_CELL_MARGIN_DXA == 2 * side and \
+        re.search(rf'<w:left w:w="{side}" w:type="dxa" ?/>', xml) is not None and xml.index("<w:tblCellMar>") < xml.index("<w:tblLook")
+    # --mono: one build option for black-and-white print; bold/italic/underline kept
+    (d / "mono.md").write_text("# Mono\n## Heading:: ***Concept*** and ++key phrase++ text.\n", encoding="utf-8")
+    engine.load_style_profile(None, mono=True)
+    engine.compile_draft_to_docx(d / "mono.md", d / "mono.docx", engine.DEFAULT_TEMPLATE, "en", 1)
+    engine.load_style_profile(None)
+    mono_xml = zipfile.ZipFile(d / "mono.docx").read("word/document.xml").decode("utf-8")
+    colours = set(re.findall(r'<w:color w:val="([0-9A-Fa-f]{6})"', mono_xml))
+    checks["mono_all_black"] = colours <= {"000000"} and "<w:u " in mono_xml and re.search(r"<w:i ?/>", mono_xml) is not None
+
     # Wording hint: a one-column row a few characters over one line
     over = ("x" * 5 + " ") * int(cap // 6) + "tail end"
     hints = engine.table_wording_hints([[over]], [3840], en, "en")

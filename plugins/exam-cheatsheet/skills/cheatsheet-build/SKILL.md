@@ -10,7 +10,7 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
 > `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `exam-cheatsheet/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
 
 ## Question gate (build refuses without it)
-`build` first checks that enough specific questions were asked and answered (`question-gate`, see "Questioning Rules" in `exam-cheatsheet/SKILL.md`). If not, it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. **Do not work around it**: ask the missing questions, log each with `log-question`, then build again. Use `--waive-questions "<the user's exact words>"` only when the user said in this conversation that they do not want to be asked.
+`build` first checks that enough specific questions were asked and answered (`question-gate`, see "Questioning Rules" in `exam-cheatsheet/SKILL.md`). If not, it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. **Do not work around it**: ask the missing questions, log each with `log-question`, then build again. Use `--waive-questions "<the user's exact words>" --waive-part <A-E>` only when the user said in this conversation that they do not want to be asked about something, and waive only the part(s) their words cover (e.g. pictures → `C`). The other parts and the floor of 8 answered questions still apply; there is no whole-gate waiver.
 
 ## Workflow
 1. **Compile `.docx`**:
@@ -18,6 +18,8 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
    python3 "<skills_root>/exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
    ```
    - A `style.json` next to `draft.md` (the user's explicit colour overrides) is applied automatically; pass it to `verify --style` too.
+   - Black-and-white copy: add `--mono` (all text black, bold/italic/underline kept); verify it with `verify --mono`.
+   - Tables are written with 30 dxa (0.05 cm) cell padding left/right instead of Word's default 108 dxa; `estimate` and `table-fit` assume the same, so no post-processing of the `.docx` is needed.
    - During `build`, `resolve_draft_layout_lines` automatically resolves shorthand image tags (`#full`, `#right-XX`, `#left-XX`, `#inline`):
      - Merges standalone `#full` diagrams onto preceding short headings, caps `cy <= 876,935 EMU`, and sets `offV = heading_lines * 89535` so diagrams sit cleanly below heading text.
      - Pairs 2 shorthand side floats on the same paragraph side-by-side on the right (`offV = 89535`), aligns consecutive overlapping side floats to the same side (`active_side`) so left+right pinches never happen, and clamps side floats above `<w:tbl>` tables.
@@ -35,5 +37,5 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
      - `highlighting_selective: true` (no over-highlighting; details in `highlight.warnings`)
      - `bullet_ratio_within_limit: true` (`<= 8%` of body paragraphs are `ListParagraph` bullets)
      - All images within `2,444,750 EMU` column bounds, all tables `3840 dxa` wide, and page estimate `<= target_pages`.
-   - Report the question count (`question_gate.answered_total` / `required_total`, or `waived`) and any picture the user chose to keep below the readable floor.
+   - Report the question count (`question_gate.answered_total` / `required_total`, and any `waived_parts`) and any picture the user chose to keep below the readable floor.
    - Provide a clickable `file://` link to the generated `.docx` in the user's working directory.
