@@ -1505,6 +1505,12 @@ def test_situation_12_table_fit(work_root: Path) -> dict:
     mono_xml = zipfile.ZipFile(d / "mono.docx").read("word/document.xml").decode("utf-8")
     colours = set(re.findall(r'<w:color w:val="([0-9A-Fa-f]{6})"', mono_xml))
     checks["mono_all_black"] = colours <= {"000000"} and "<w:u " in mono_xml and re.search(r"<w:i ?/>", mono_xml) is not None
+    # "# Class title" is a banner: white bold on teal in colour, black bold on light grey in mono
+    checks["mono_class_title_light_band"] = 'w:fill="D9D9D9"' in mono_xml and 'w:fill="3C898A"' not in mono_xml
+    engine.compile_draft_to_docx(d / "mono.md", d / "colour.docx", engine.DEFAULT_TEMPLATE, "en", 1)
+    colour_xml = zipfile.ZipFile(d / "colour.docx").read("word/document.xml").decode("utf-8")
+    title_run = re.search(r"<w:r>(?:(?!</w:r>).)*>Mono</w:t>", colour_xml, re.S).group(0)
+    checks["colour_class_title_banner"] = 'w:fill="3C898A"' in title_run and 'w:val="FFFFFF"' in title_run
 
     # Wording hint: a one-column row a few characters over one line
     over = ("x" * 5 + " ") * int(cap // 6) + "tail end"

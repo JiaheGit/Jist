@@ -119,15 +119,15 @@ Grammar, page geometry and image rules in full: [CHEATSHEET.md](CHEATSHEET.md), 
 > **Calibration source.** The thresholds (≤ 8% bullets, orange always italic, `#full` height cap, fit bands) were measured on one hand-made supply-chain sheet that fits exactly one page in Word. The highlight budgets were also checked against a real user who rejected a sheet with ~2 blue phrases and ~0.9 orange per paragraph as "too many". They are starting points; the only hard requirement is that the sheet is a valid file that fits the user's page budget.
 
 ### Colour scheme and user overrides (`style.json`)
-The scheme above (black body, blue `#215E99` headers, blue underline key phrases, orange concepts) is the default. Keep it unless the user **clearly asks** for something else ("titles in 156082", "no underlines", "no orange"). Then:
+The scheme above (black body, `# Class titles` as a white-on-teal `#3C898A` banner, blue `#215E99` headers, blue underline key phrases, orange concepts) is the default. Keep it unless the user **clearly asks** for something else ("titles in 156082", "no underlines", "no orange"). Then:
 1. Write the change to `<work_dir>/style.json`, overriding only the roles the user named:
    ```json
    {"heading": {"color": "156082"}, "key_phrase": "off"}
    ```
-   Roles: `heading` (`## …`, `## Lead::`, `[blue-b:…]`), `key_phrase` (`++…++`), `concept` (`***…***`), `label` (`__…__`). Fields: `color`, `bold`, `italic`, `underline`; `"off"` renders the role as plain black. `build`, `estimate` and `verify --style` all read it.
+   Roles: `class_title` (`# …`, the banner), `heading` (`## …`, `## Lead::`, `[blue-b:…]`), `key_phrase` (`++…++`), `concept` (`***…***`), `label` (`__…__`). Fields: `color`, `bold`, `italic`, `underline`, and `fill` (banner shading; `"none"` removes it); `"off"` renders the role as plain black. `build`, `estimate` and `verify --style` all read it.
 2. **Read the request literally.** "Cancel / remove X" means X becomes plain black text. It does not mean moving X to another colour or to bold. A colour named "for titles" is for titles only; never reuse it for body phrases, or the titles stop standing out.
 3. Say in one line what you changed, and keep the override for the rest of the sheet (and later edits) until the user changes it again.
-4. **Black-and-white print.** If the user prints in mono (or wants both a colour and a mono copy), build the mono copy with `build --mono` (and `verify --mono`): every text colour becomes black, bold/italic/underline stay so the roles still differ. Pictures are not changed. No separate `style.json` is needed.
+4. **Black-and-white print.** If the user prints in mono (or wants both a colour and a mono copy), build the mono copy with `build --mono` (and `verify --mono`): every text colour becomes black, bold/italic/underline stay so the roles still differ, and the class-title banner becomes black text on light grey `#D9D9D9`. Pictures are not changed. No separate `style.json` is needed.
 
 ### Highlight-only mode (the sheet is already written)
 When the user says the content is final ("skip content modification", "only highlight / adjust colour"), the sheet is a finished `.docx`, often with its own fonts and banners:
@@ -146,7 +146,7 @@ When the user says the content is final ("skip content modification", "only high
   ```
   - `clear` (body text only; titles are skipped): `concept` becomes black bold (`label`), `key_phrase` becomes plain black. `{"color": "156082"}` clears runs of one colour. `"to"` picks another role.
   - `headings`: paragraphs whose text matches the regex get the `heading` role (with `style.json`, the user's title colour).
-  - `mark`: the exact phrase, as one piece even across Word runs. `in` = text of the paragraph it is in; `all: true` marks every occurrence (default: the first). Roles: `heading`, `key_phrase`, `concept`, `label`, `plain`.
+  - `mark`: the exact phrase, as one piece even across Word runs. `in` = text of the paragraph it is in; `all: true` marks every occurrence (default: the first). Roles: `class_title`, `heading`, `key_phrase`, `concept`, `label`, `plain` (`{"pattern": …, "role": "class_title"}` under `headings` turns existing class titles into the banner).
   - The output reports `unmatched` phrases (fix the text and re-run), `chars_made_bold` (bold text is wider; many newly bold characters can push a full sheet onto another page), and `highlight_after` with any over-highlighting `warnings`. The input file is never overwritten, and the run aborts if any text would change.
 - A typical round: `clear` everything the user called too much, then `mark` a short, chosen list. Show the user the list (phrase → role) for the first sections before applying to the whole sheet.
 

@@ -38,7 +38,7 @@ The line model is accurate to about ±0.025 pages against real Word layout; `ver
 
 | Visual Role | Word Styling | Markdown in `draft.md` | Example |
 | :--- | :--- | :--- | :--- |
-| **1. Module / week title** | Black bold | `# Title` | `# Week 4: Hypothesis Testing` |
+| **1. Class / module / week title** | Banner: white bold on teal `#3C898A` (mono: black bold on light grey) | `# Title` | `# 1. Regression Framework (Notes 1–2)` |
 | **2. Concept header** | Blue `#215E99` bold (or the user's `style.json` heading colour) | `## Header` (`###`+ renders the same) | `## Normal Forms` |
 | **3. Inline concept header** | Blue bold lead + black body | `## Lead:: body` or `[blue-b:Lead]` | `## Mitosis:: one division, 2 identical diploid cells` |
 | **4. Named concept** (about one per subsection) | Orange `#E97132` bold + italic | `***Term***` (`**Term**` renders the same) | `***ACID***: Atomicity, Consistency, Isolation, Durability` |

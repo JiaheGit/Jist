@@ -14,7 +14,8 @@
   3. Use **compact `TableGrid` tables (`3840 dxa`)** to compare 3+ items across shared attributes.
 
 ## 3. Color, Bold, Italic & Underline Hierarchy (`w:rPr`)
-- **Black bold** (`#000000` + `<w:b/>`): `# Module Title`, `__Bold Phrase__` or `[b:text]`. Module/week titles and rare structural contrast labels (`__Exam tip__`, `__Common mistakes__`).
+- **Class-title banner** (white `#FFFFFF` bold on teal `#3C898A` run shading `<w:shd w:fill>`): `# Class Title`, the class / module / week level. Mono print: black bold on light grey `#D9D9D9`.
+- **Black bold** (`#000000` + `<w:b/>`): `__Bold Phrase__` or `[b:text]`. Rare structural contrast labels (`__Exam tip__`, `__Common mistakes__`).
 - **Blue bold** (`#215E99` + `<w:b/>`): `## Concept Header`, `## Lead:: body` or `[blue-b:Header]`. Sub-topic, framework or question headers.
 - **Orange bold-italic** (`#E97132` + `<w:b/>` + `<w:i/>`): `***Term***` (`**Term**` compiles identically). Orange is always italic; `verify` warns on non-italic orange.
   - Use ONLY for named concepts (`***ACID***`, `***Central Limit Theorem***`, `***Opportunity Cost***`), about one per subsection. Generic labels (`Definition:`, `Assumptions:`, `Why:`) are black bold.

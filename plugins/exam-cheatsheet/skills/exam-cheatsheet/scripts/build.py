@@ -102,14 +102,18 @@ COLOR_BLUE = "215E99"
 COLOR_BLUE_ALT = "156082"
 COLOR_ORANGE = "E97132"
 COLOR_WHITE = "FFFFFF"
+COLOR_TEAL = "3C898A"         # class-title banner fill (colour sheet)
+COLOR_MONO_FILL = "D9D9D9"    # class-title banner fill on a black-and-white print: light grey behind black text
 
 # House colour scheme, by role. It stays the default; a style.json (only written when the user explicitly
 # asks for a different look, e.g. "titles in 156082, no underlines") overrides individual role fields.
+#   class_title: # class / module titles, printed as a banner (text on a shaded fill)
 #   heading    : ## concept headers, ## Lead:: inline headers, [blue-b:...]
 #   key_phrase : ++...++ exam takeaways (++**...**++ adds bold)
 #   concept    : ***...*** / **...** named mini-concepts
 #   label      : black bold lead labels (__Model:__); also what a cleared concept becomes in restyle-docx
 DEFAULT_STYLE = {
+    "class_title": {"color": COLOR_WHITE, "bold": True, "italic": False, "underline": False, "fill": COLOR_TEAL},
     "heading": {"color": COLOR_BLUE, "bold": True, "italic": False, "underline": False},
     "key_phrase": {"color": COLOR_BLUE, "bold": False, "italic": False, "underline": True},
     "concept": {"color": COLOR_ORANGE, "bold": True, "italic": True, "underline": False},
@@ -137,10 +141,17 @@ def load_style_profile(path=None, mono: bool = False) -> dict:
                 style[role] = dict(DEFAULT_STYLE["plain"])
             elif isinstance(spec, dict):
                 for k, v in spec.items():
-                    style[role][k] = v.upper().lstrip("#") if k == "color" else bool(v)
+                    if k in ("color", "fill"):
+                        # "fill": null / "" / "none" removes the banner shading
+                        style[role][k] = v.upper().lstrip("#") if v and str(v).lower() != "none" else ""
+                    else:
+                        style[role][k] = bool(v)
     if mono:
         for spec in style.values():
             spec["color"] = COLOR_BLACK
+            # A dark fill under black text would be unreadable; a light grey band keeps the banner on paper
+            if spec.get("fill"):
+                spec["fill"] = COLOR_MONO_FILL
     STYLE = style
     return style
 
@@ -2029,7 +2040,8 @@ def run_two_stage_estimate(draft_path: Path, lang: str = "auto", target_pages: i
 # 6. BUILD (.docx OpenXML Compiler Matching 2025fall MGT4270 final CP.docx)
 # ============================================================================
 
-def make_rPr(preset: dict, color: str = COLOR_BLACK, bold: bool = False, italic: bool = False, underline: bool = False, vert: str = ""):
+def make_rPr(preset: dict, color: str = COLOR_BLACK, bold: bool = False, italic: bool = False, underline: bool = False, vert: str = "",
+             fill: str = ""):
     rPr = ET.Element(f"{{{NS['w']}}}rPr")
     rFonts = ET.SubElement(rPr, f"{{{NS['w']}}}rFonts")
     rFonts.set(f"{{{NS['w']}}}ascii", preset["ascii_font"])
@@ -2055,15 +2067,21 @@ def make_rPr(preset: dict, color: str = COLOR_BLACK, bold: bool = False, italic:
     if underline:
         u_el = ET.SubElement(rPr, f"{{{NS['w']}}}u")
         u_el.set(f"{{{NS['w']}}}val", "single")
+    if fill:
+        shd = ET.SubElement(rPr, f"{{{NS['w']}}}shd")
+        shd.set(f"{{{NS['w']}}}val", "clear")
+        shd.set(f"{{{NS['w']}}}color", "auto")
+        shd.set(f"{{{NS['w']}}}fill", fill)
     if vert in ("subscript", "superscript"):
         va = ET.SubElement(rPr, f"{{{NS['w']}}}vertAlign")
         va.set(f"{{{NS['w']}}}val", vert)
     return rPr
 
 
-def make_text_run(text: str, preset: dict, color: str = COLOR_BLACK, bold: bool = False, italic: bool = False, underline: bool = False, vert: str = ""):
+def make_text_run(text: str, preset: dict, color: str = COLOR_BLACK, bold: bool = False, italic: bool = False, underline: bool = False, vert: str = "",
+                  fill: str = ""):
     r = ET.Element(f"{{{NS['w']}}}r")
-    r.append(make_rPr(preset, color, bold, italic, underline, vert))
+    r.append(make_rPr(preset, color, bold, italic, underline, vert, fill))
     t = ET.SubElement(r, f"{{{NS['w']}}}t")
     if text.startswith(" ") or text.endswith(" "):
         t.set("{http://www.w3.org/XML/1998/namespace}space", "preserve")
@@ -2263,13 +2281,23 @@ def math_extra_lines(latex: str, preset: dict = None) -> float:
     return math_paragraph_extra_lines(f"${latex}$", 1, preset or PRESETS["en"])
 
 
-def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COLOR_BLACK, default_bold: bool = False):
-    """Parse inline Markdown formatting tokens and append <w:r> elements to <w:p>."""
+def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COLOR_BLACK, default_bold: bool = False,
+                       default_fill: str = ""):
+    """Parse inline Markdown formatting tokens and append <w:r> elements to <w:p>.
+
+    default_fill (a class-title banner): every run gets the banner's colour, bold and fill so the band stays one
+    piece; only italic, underline and sub/superscript of inner tokens are kept.
+    """
     for part in TOKEN_RE.split(md_str):
         if not part:
             continue
         text, style = _classify_token(part)
-        if style and "math" in style:
+        if default_fill and not (style and "math" in style):
+            style = style or {}
+            p_el.append(make_text_run(text, preset, default_color, bold=default_bold, italic=style.get("italic", False),
+                                      underline=style.get("underline", False), vert=style.get("vert", ""),
+                                      fill=default_fill))
+        elif style and "math" in style:
             p_el.append(latex_to_omml(style["math"], preset["sz_half_pt"])[0])
         elif style is None or "color" not in style:
             # Plain text, code spans, escapes and sub/superscripts inherit the paragraph's default look
@@ -2329,7 +2357,9 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
     # Add text runs (### and deeper Markdown headings render like ## concept headers)
     txt = re.sub(r"^#{3,6}\s+", "## ", txt)
     if txt.startswith("# "):
-        append_inline_runs(p, txt[2:], preset, default_color=COLOR_BLACK, default_bold=True)
+        t = STYLE["class_title"]
+        append_inline_runs(p, txt[2:], preset, default_color=t["color"], default_bold=t["bold"],
+                           default_fill=t.get("fill", ""))
     elif txt.startswith("## "):
         body_part = txt[3:]
         if "::" in body_part:
@@ -3329,6 +3359,10 @@ def _apply_role_format(r, fmt: dict):
         _rpr_set(rPr, tag, present=fmt["italic"])
     _rpr_set(rPr, "color", fmt["color"])
     _rpr_set(rPr, "u", "single", present=fmt["underline"])
+    if fmt.get("fill"):
+        _rpr_set(rPr, "shd")
+        rPr.find("w:shd", NS).attrib.update({f"{{{NS['w']}}}val": "clear", f"{{{NS['w']}}}color": "auto",
+                                             f"{{{NS['w']}}}fill": fmt["fill"]})
     # Source files are not always in schema order (e.g. color after sz); re-sort the runs we touch
     rank = {name: i for i, name in enumerate(_RPR_ORDER)}
     kids = sorted(list(rPr), key=lambda c: rank.get(c.tag.split("}")[-1], len(_RPR_ORDER)))
@@ -3426,7 +3460,7 @@ def restyle_docx(docx_path: Path, out_path: Path, spec: dict, dry_run: bool = Fa
     clear    : [{"role": "concept"|"key_phrase"|"colored_bold"} or {"color": "156082"}, "to": role]  body text only
     headings : [{"pattern": regex}]  whole matching paragraphs get the heading role
     mark     : [{"text": phrase, "role": role, "in": paragraph substring, "all": bool}]
-    Roles: heading, key_phrase, concept, label (black bold), plain (black).
+    Roles: class_title (banner), heading, key_phrase, concept, label (black bold), plain (black).
     """
     if out_path.resolve() == docx_path.resolve():
         raise SystemExit("restyle-docx never overwrites its input; pass a different -o path")
