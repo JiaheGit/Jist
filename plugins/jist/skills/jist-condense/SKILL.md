@@ -1,6 +1,6 @@
 ---
 name: jist-condense
-description: Sub-skill 2 — Interactive co-editing and condensing assistant for exam cheat sheets. Applies lossless Pass-1 phrase tightening, de-bulleting, user-approved Level-2 abbreviations, low-yield content pruning, orphan-tail line packing, and image wrap optimization.
+description: "Jist (say \"gist\") sub-skill 2 — Interactive co-editing and condensing assistant for exam cheat sheets. Applies lossless Pass-1 phrase tightening, de-bulleting, user-approved Level-2 abbreviations, low-yield content pruning, orphan-tail line packing, and image wrap optimization."
 ---
 
 # Sub-Skill 2: Interactive Cheat Sheet Condenser (`jist-condense`)

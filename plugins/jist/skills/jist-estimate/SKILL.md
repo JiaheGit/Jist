@@ -1,6 +1,6 @@
 ---
 name: jist-estimate
-description: Sub-skill 1 — Evaluate the length and A4 page budget of rough Word (.docx) notes, Markdown/text drafts, and images. Outputs Raw Length vs. Pass-1 Light Condensed Length, per-section density, orphan-tail lines, style diagnostics, and candidate Level-2 abbreviations.
+description: "Jist (say \"gist\") sub-skill 1 — Evaluate the length and A4 page budget of rough Word (.docx) notes, Markdown/text drafts, and images. Outputs Raw Length vs. Pass-1 Light Condensed Length, per-section density, orphan-tail lines, style diagnostics, and candidate Level-2 abbreviations."
 ---
 
 # Sub-Skill 1: Cheat Sheet Length & Budget Evaluator (`jist-estimate`)

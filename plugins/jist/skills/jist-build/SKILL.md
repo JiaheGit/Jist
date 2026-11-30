@@ -1,6 +1,6 @@
 ---
 name: jist-build
-description: Sub-skill 3 — Compile a finalized cheat sheet draft (draft.md + assets/) into a 4-column A4 Landscape Microsoft Word (.docx) file in the current working directory and run structural/overflow verification.
+description: "Jist (say \"gist\") sub-skill 3 — Compile a finalized cheat sheet draft (draft.md + assets/) into a 4-column A4 Landscape Microsoft Word (.docx) file in the current working directory and run structural/overflow verification."
 ---
 
 # Sub-Skill 3: Word (`.docx`) Cheat Sheet Compiler (`jist-build`)
