@@ -1,13 +1,13 @@
-# Install guide for AI agents: Exam Cheat Sheet Builder
+# Install guide for AI agents: Jist (exam cheat sheet builder)
 
 > You are an AI agent (Claude Code, Codex, Antigravity or similar). The person you are helping asked you to install this skill. They may have no technical background. Follow the steps below on their computer.
 
 ## What this skill is
 
-`exam-cheatsheet` helps a student turn their own course notes (a Word document, Markdown/text notes with screenshots, or text pasted in chat) into a dense exam cheat sheet: a Microsoft Word `.docx`, A4 landscape, 4 columns. It takes over the tedious work (reordering, shortening wording, sizing pictures, fitting the page budget, formatting) and asks the student about every content decision. It is a study aid, not an automatic cheat-sheet generator.
+`jist` (Jist, say "gist") helps a student turn their own course notes (a Word document, Markdown/text notes with screenshots, or text pasted in chat) into a dense exam cheat sheet: a Microsoft Word `.docx`, A4 landscape, 4 columns. It takes over the tedious work (reordering, shortening wording, sizing pictures, fitting the page budget, formatting) and asks the student about every content decision. It is a study aid, not an automatic cheat-sheet generator.
 
-- Repository: https://github.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up
-- Package: four skill folders in `plugins/exam-cheatsheet/skills/`: `exam-cheatsheet` (main skill and the engine `scripts/build.py`), `cheatsheet-estimate`, `cheatsheet-condense`, `cheatsheet-build`.
+- Repository: https://github.com/JiaheGit/Jist
+- Package: four skill folders in `plugins/jist/skills/`: `jist` (main skill and the engine `scripts/build.py`), `jist-estimate`, `jist-condense`, `jist-build`.
 - Runs locally. No account, API key or internet service is needed after installation.
 
 ## How to talk to the person while installing
@@ -47,26 +47,26 @@ No Python packages are needed (`numpy` is optional and only makes picture checks
 **Option A: one command (needs Node.js).** Check `npx --version`. If it works:
 
 ```bash
-npx skills add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up -a claude-code codex antigravity -g -y
+npx skills add JiaheGit/Jist -a claude-code codex antigravity -g -y
 ```
 
 **Option B: with Git.** Check `git --version`. If it works, clone to a temporary folder and copy the four skill folders:
 
 ```bash
-git clone --depth 1 https://github.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up.git <temp folder>
+git clone --depth 1 https://github.com/JiaheGit/Jist.git <temp folder>
 ```
 
-Then copy every folder inside `<temp folder>/plugins/exam-cheatsheet/skills/` into the skills folder from Step 1 (create it if it does not exist), and delete the temporary folder.
+Then copy every folder inside `<temp folder>/plugins/jist/skills/` into the skills folder from Step 1 (create it if it does not exist), and delete the temporary folder.
 
-**Option C: without Node.js or Git.** Download https://github.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up/archive/refs/heads/main.zip, unzip it, and copy the four folders from `plugins/exam-cheatsheet/skills/` into the skills folder, as in Option B. Delete the zip and the unzipped folder afterwards.
+**Option C: without Node.js or Git.** Download https://github.com/JiaheGit/Jist/archive/refs/heads/main.zip, unzip it, and copy the four folders from `plugins/jist/skills/` into the skills folder, as in Option B. Delete the zip and the unzipped folder afterwards.
 
 All three options must end with these four folders side by side in the skills folder:
 
 ```
-<skills folder>/exam-cheatsheet/
-<skills folder>/cheatsheet-estimate/
-<skills folder>/cheatsheet-condense/
-<skills folder>/cheatsheet-build/
+<skills folder>/jist/
+<skills folder>/jist-estimate/
+<skills folder>/jist-condense/
+<skills folder>/jist-build/
 ```
 
 If the person also uses another agent (e.g. both Claude Code and Codex), copy the folders into that agent's skills folder too, or use Option A, which installs for all three.
@@ -76,7 +76,7 @@ If the person also uses another agent (e.g. both Claude Code and Codex), copy th
 Run the engine's help with the Python command from Step 2:
 
 ```bash
-python3 "<skills folder>/exam-cheatsheet/scripts/build.py" --help
+python3 "<skills folder>/jist/scripts/build.py" --help
 ```
 
 It should print a list of commands (`extract-docx`, `estimate`, `build`, …). If it prints an error, show the person the first line of it and stop.

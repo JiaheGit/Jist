@@ -1,18 +1,18 @@
 {
-  "name": "exam-cheatsheet",
-  "description": "Exam cheat sheet builder skills for Claude Code.",
+  "name": "jist",
+  "description": "Jist (say \"gist\"): exam cheat sheet builder skills for Claude Code.",
   "owner": {
     "name": "Jiahe",
-    "url": "https://github.com/Jiahe1137602405"
+    "url": "https://github.com/JiaheGit"
   },
   "plugins": [
     {
-      "name": "exam-cheatsheet",
+      "name": "jist",
       "version": "1.0.1",
-      "description": "Convert rough Word notes, Markdown drafts, and lecture screenshots into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets.",
+      "description": "Jist (say \"gist\"): the gist of a whole course on one exam cheat sheet. Convert rough Word notes, Markdown drafts, and lecture screenshots into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets.",
       "category": "productivity",
-      "source": "./plugins/exam-cheatsheet",
-      "homepage": "https://github.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up"
+      "source": "./plugins/jist",
+      "homepage": "https://github.com/JiaheGit/Jist"
     }
   ]
 }

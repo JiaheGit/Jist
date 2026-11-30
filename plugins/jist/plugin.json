@@ -1,0 +1,5 @@
+{
+  "name": "jist",
+  "version": "1.0.1",
+  "description": "Jist (say \"gist\"): the gist of a whole course on one exam cheat sheet. Convert rough Word notes, Markdown drafts, and lecture screenshots into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets with interactive length estimation and abbreviation co-editing."
+}

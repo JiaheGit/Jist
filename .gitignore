@@ -1,8 +1,9 @@
 # Local agent worklog (kept untracked per user & AGENTS.md)
 WORKLOG.md
-# Test fixtures contain private course material: only the self-contained test runner is tracked
-tests/*
-!tests/run_all_tests.py
+# Local-only folders (never committed)
+# tests/: private course material; _work/: drafts, showcase sources, proposals
+tests/
+_work/
 
 # OS and Python artifacts
 .DS_Store

@@ -105,6 +105,7 @@ Put image tags at the start of the paragraph they belong to.
 | `image-check draft.md [--plan-json p.json] [--floor-pt 4.5]` | Measures text in every picture, printed size now, readable width, 5 flags | report only (+ ledger) |
 | `image-check draft.md --apply --only a.png b.png` | Resizes the approved pictures to the readable width | `draft.pre-image-check.md` |
 | `transcribe-check draft.md --swaps-json s.json [--apply]` | Typed vs. picture (vs. readable picture if unreadable) | `draft.pre-transcribe.md` |
+| `redraw-check draft.md --redraws-json r.json [--apply]` | Hand-drawn sketch vs. clean redraw: printed label pt, lines; applies only `"confirmed"` redraws | `_review/redraws.html`, `draft.pre-redraw.md` |
 | `split-image draft.md --spec-json sp.json [--apply]` | Drawing pieces stay pictures, title/caption pieces become typed | `assets/<name>__partN.png`, `draft.pre-split.md` |
 | `log-question <work_dir> --part A-E --question "…" [--about x]` / `--id qN --answer "…"` | Records a question and the user's reply | `questions.json` |
 | `question-gate draft.md` | Answered vs. minimum per part; `build` runs it and refuses (exit 2) when short | — |
@@ -128,7 +129,7 @@ Put image tags at the start of the paragraph they belong to.
 | :--- | :--- |
 | A structure | 1 per check with findings, ≥ 2 |
 | B rewriting batches | ⌈sections ÷ 4⌉, ≥ 2 |
-| C pictures | 1 per flagged picture (`--about <picture>`) |
+| C pictures | 1 per flagged picture and 1 per redraw (`--about <picture>`) |
 | D page budget | 1 + ⌈abbreviation candidates ÷ 8⌉ (≥ 1) + ⌈lines over ÷ 20⌉ + 1 if under 85% |
 | E doubts | 1 per doubt (`--about`) |
 | Total | sum, ≥ 8. Rubber-stamp ("Is this OK?"), unanswered and duplicate questions do not count |

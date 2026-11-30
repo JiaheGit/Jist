@@ -1,14 +1,14 @@
 {
-  "name": "exam-cheatsheet",
+  "name": "jist",
   "interface": {
-    "displayName": "Exam Cheat Sheet Builder"
+    "displayName": "Jist — Exam Cheat Sheet Builder"
   },
   "plugins": [
     {
-      "name": "exam-cheatsheet",
+      "name": "jist",
       "source": {
         "source": "local",
-        "path": "./plugins/exam-cheatsheet"
+        "path": "./plugins/jist"
       },
       "policy": {
         "installation": "AVAILABLE",

@@ -1,21 +1,21 @@
 ---
-name: cheatsheet-build
+name: jist-build
 description: Sub-skill 3 — Compile a finalized cheat sheet draft (draft.md + assets/) into a 4-column A4 Landscape Microsoft Word (.docx) file in the current working directory and run structural/overflow verification.
 ---
 
-# Sub-Skill 3: Word (`.docx`) Cheat Sheet Compiler (`cheatsheet-build`)
+# Sub-Skill 3: Word (`.docx`) Cheat Sheet Compiler (`jist-build`)
 
 Use this sub-skill once the content, Level-2 abbreviations, and target page budget of `draft.md` have been confirmed with the user to generate the Microsoft Word `.docx` file in the user's current working directory (`pwd`).
 
-> `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `exam-cheatsheet/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
+> `<skills_root>` is the folder that contains this skill's folder; the engine lives in the sibling `jist/scripts/build.py`. Always use an absolute path — the command runs from the user's working directory, not from the skill folder.
 
 ## Question gate (build refuses without it)
-`build` first checks that enough specific questions were asked and answered (`question-gate`, see "Questioning Rules" in `exam-cheatsheet/SKILL.md`). If not, it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. **Do not work around it**: ask the missing questions, log each with `log-question`, then build again. Use `--waive-questions "<the user's exact words>" --waive-part <A-E>` only when the user said in this conversation that they do not want to be asked about something, and waive only the part(s) their words cover (e.g. pictures → `C`). The other parts and the floor of 8 answered questions still apply; there is no whole-gate waiver.
+`build` first checks that enough specific questions were asked and answered (`question-gate`, see "Questioning Rules" in `jist/SKILL.md`). If not, it prints `"build_refused": true` with the `shortfall` per part, writes no file and exits with code 2. **Do not work around it**: ask the missing questions, log each with `log-question`, then build again. Use `--waive-questions "<the user's exact words>" --waive-part <A-E>` only when the user said in this conversation that they do not want to be asked about something, and waive only the part(s) their words cover (e.g. pictures → `C`). The other parts and the floor of 8 answered questions still apply; there is no whole-gate waiver.
 
 ## Workflow
 1. **Compile `.docx`**:
    ```bash
-   python3 "<skills_root>/exam-cheatsheet/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
+   python3 "<skills_root>/jist/scripts/build.py" build "<work_dir>/draft.md" -o "<pwd>/<Output_Name>.docx" --lang auto --pages <target_pages>
    ```
    - A `style.json` next to `draft.md` (the user's explicit colour overrides) is applied automatically; pass it to `verify --style` too.
    - Black-and-white copy: add `--mono` (all text black, bold/italic/underline kept); verify it with `verify --mono`.
@@ -26,9 +26,9 @@ Use this sub-skill once the content, Level-2 abbreviations, and target page budg
      - Pairs consecutive standalone narrow `#inline` formula strips 2-per-row and sets `w:lineRule="auto"` on inline-image paragraphs so Word never clips them.
 2. **Verify Output Integrity & Style**:
    ```bash
-   python3 "<skills_root>/exam-cheatsheet/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
+   python3 "<skills_root>/jist/scripts/build.py" verify "<pwd>/<Output_Name>.docx" --pages <target_pages>
    ```
-   - Real page check (macOS + Microsoft Word only, opt-in): add `--render` when the line-model result is borderline (`line_model_estimate_uncertain`) and the user agrees. If the user has Word open, the copy opens inside their session and interrupts their work, so ask right before each run. It reports `render.filled_pages` / `render.spare_lines_approx`; on overflow, return to `cheatsheet-condense` with the measured overflow.
+   - Real page check (macOS + Microsoft Word only, opt-in): add `--render` when the line-model result is borderline (`line_model_estimate_uncertain`) and the user agrees. If the user has Word open, the copy opens inside their session and interrupts their work, so ask right before each run. It reports `render.filled_pages` / `render.spare_lines_approx`; on overflow, return to `jist-condense` with the measured overflow.
    - Without Word, a `page_fit_source` of `line_model_estimate_uncertain` means the result is within the model's ±0.025-page error; tell the user to check in Word or trim a few lines.
 3. **Deliver**:
    - Confirm that `all_passed` is `true` (structural checks). Report any `style_warnings` to the user as suggestions, not failures:

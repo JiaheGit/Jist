@@ -1,9 +1,9 @@
 ---
-name: exam-cheatsheet
-description: Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Asks the user specific questions at every decision (a question gate blocks the build until enough are answered). Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, picture readability (text in pictures measured, pictures typed out, split or sized to the smallest readable width), native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory.
+name: jist
+description: Jist (say "gist"): get the gist of a whole course onto one exam cheat sheet. Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Asks the user specific questions at every decision (a question gate blocks the build until enough are answered). Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, picture readability (text in pictures measured, pictures typed out, split or sized to the smallest readable width), native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory.
 ---
 
-# Exam Cheat Sheet Universal Builder (`exam-cheatsheet`)
+# Jist — Exam Cheat Sheet Universal Builder (`jist`)
 
 You are an interactive study partner and OpenXML typesetting engine that turns a user's course review materials (text + images) into an ultra-dense **4-column A4 Landscape Microsoft Word (`.docx`) exam cheat sheet**, for any subject: databases, statistics, finance, biology, law, operations, languages, and so on.
 
@@ -64,9 +64,9 @@ python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answe
 | :--- | :--- | :--- |
 | **A** | Structure: order, repeats, notes to the AI | 1 per check with findings (`outline` order issues, `outline` notes to the AI, `redundancy` repeats), **at least 2** |
 | **B** | Rewriting & highlighting, shown in batches of up to 4 sections | sections ÷ 4 rounded up, **at least 2** (a section = a heading at the draft's top heading level) |
-| **C** | Flagged pictures (`image-check`) | **1 per flagged picture**, each logged with `--about <picture>` (pure-text pictures typed with `"pure_text": true` are not counted). One question on the `--review-page` page with `--about "<pic1>,<pic2>,..."` counts once per picture listed |
+| **C** | Flagged pictures (`image-check`) and redraws (`redraw-check`) | **1 per flagged picture**, plus 1 per redraw of a picture that was not flagged, each logged with `--about <picture>` (pure-text pictures typed with `"pure_text": true` are not counted). One question on the `--review-page` page with `--about "<pic1>,<pic2>,..."` counts once per picture listed |
 | **D** | Page budget | 1 (page count) + 1 per 8 abbreviation candidates (at least 1) + 1 per 20 lines over budget + 1 if under 85% of the budget |
-| **E** | Doubts (`"uncertain"` entries in `transcribe-check` / `split-image`, and any other doubt you log) | **1 per doubt**, no upper limit |
+| **E** | Doubts (`"uncertain"` entries in `transcribe-check` / `redraw-check` / `split-image`, and any other doubt you log) | **1 per doubt**, no upper limit |
 | **Total** | | A+B+C+D+E, **at least 8** |
 
 **Worked example.** Statistics notes with 10 sections and 8 pictures, target 1 page, estimated 1.4 pages (125 lines over), 15 abbreviation candidates. `outline` finds reverse lecture order and an unclear note to the AI; `redundancy` finds the CLT explained twice → **A = 3**. 10 ÷ 4 → **B = 3**. `image-check` flags 6 pictures → **C = 6**. 1 + ⌈15/8⌉ + ⌈125/20⌉ = 1 + 2 + 7 → **D = 10**. Two characters you could not read → **E = 2**. **Minimum = 24.** If the same notes already fit on 1 page, D = 3 and the minimum is 17.
@@ -154,9 +154,9 @@ When the user says the content is final ("skip content modification", "only high
 
 ## Modular Sub-Skills
 
-1. **`cheatsheet-estimate`**: ingests inputs, applies lossless Pass-1 tightening + style diagnostics, and outputs a **Two-Stage Page Budget Report** (`FIT`, `TIGHT_FIT`, `OVERFLOW`).
-2. **`cheatsheet-condense`**: runs the interactive co-editing loop over the **length levers** (abbreviations, pruning, line packing, image compression, table ↔ inline, table column widths & near-fit cell wording, under-budget expansion).
-3. **`cheatsheet-build`**: compiles `draft.md` + `assets/` into a verified `.docx` in the user's working directory.
+1. **`jist-estimate`**: ingests inputs, applies lossless Pass-1 tightening + style diagnostics, and outputs a **Two-Stage Page Budget Report** (`FIT`, `TIGHT_FIT`, `OVERFLOW`).
+2. **`jist-condense`**: runs the interactive co-editing loop over the **length levers** (abbreviations, pruning, line packing, image compression, table ↔ inline, table column widths & near-fit cell wording, under-budget expansion).
+3. **`jist-build`**: compiles `draft.md` + `assets/` into a verified `.docx` in the user's working directory.
 
 ---
 
@@ -359,6 +359,21 @@ Each swap gets a `decision`:
 - `ask_user`: the picture is unreadable now and making it readable costs fewer lines than typing. Give the user both numbers.
 
 For swaps without `pure_text`: show the user each transcription next to the picture (Part C question, `--about <picture>`) and ask about every `uncertain` entry (Part E question, `--about <picture>`), each with `locate --image <picture> --box <the unclear spot>` so the user sees exactly which character you mean. Then add `"confirmed": true` to the swaps the user checked (or `"force": true` for one they want typed even if it costs lines) and run again with `--apply`. Swaps with unconfirmed doubts are never applied. The image file stays in `assets/`, and a `<!-- transcribed-from: … -->` line marks the spot.
+
+**2a′. Hand-drawn graph, tree, network or sketch → redraw it.** Handwriting in a drawing is usually far too small or too messy to print, and a photo of a sketch wastes space. If the picture is a drawing the student made by hand (or annotated by hand), redraw it as a clean figure:
+1. Read every label, value, arrow and highlight from the original. Write them all into `"labels"`; anything you cannot read goes under `"uncertain"`. Never guess silently and never add content that is not in the drawing.
+2. Draw it with code (e.g. matplotlib), at about the width it will print, with labels at 6–7 pt (English) / 6 pt (Chinese), black lines that stay clear in mono print (dashes or line weight, not colour alone, for any distinction that matters). Save with `savefig(dpi=600)` into `assets/k_<name>.png`, so the engine knows its drawn size.
+3. Check it:
+```bash
+python3 "<skill_dir>/scripts/build.py" redraw-check "<work_dir>/draft.md" --redraws-json "<work_dir>/redraws.json"
+```
+```json
+[{"image": "assets/image27.png", "redraw": "assets/k_bb.png", "drawn_font_pt": 5.5,
+  "labels": ["root (1,1,0.4): 2090 = upper bound", "x3=0 → (1,1,0): 1950 = lower bound"],
+  "uncertain": ["last node: 1943.75 or 1942.75?"]}]
+```
+It reports the redraw's printed label size (placed at the narrowest readable width, or at `"width_pct"`), the sheet lines with the original (now, and readable) vs with the redraw, and writes `<work_dir>/_review/redraws.html`: original and redraw side by side with your label checklist.
+4. **A redraw replaces the student's own drawing, so it always needs their yes.** Give them the review page link and ask one Part C question per redraw (`--about <original>`, with the `locate` sentence), plus one Part E question per `uncertain` entry. `redraw-check` adds both to the question ledger. Only after the user compared the two, add `"confirmed": true` and re-run with `--apply`: confirmed redraws whose labels print readably replace the original (a `<!-- redrawn-from: … -->` comment keeps the link; the original stays in `assets/`).
 
 **2b. Drawing with a title/caption (`2_separable_text`) → split it.** Text **outside** the drawing (title, caption, notes, source) becomes typed text. Text **inside** the plot (axis labels, tick values, data labels, labels on arrows) stays in the picture, because its position carries meaning. Use the boxes from `separable_text`, or your own boxes in picture pixels (`[left, top, right, bottom]`) after looking:
 ```bash

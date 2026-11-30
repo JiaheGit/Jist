@@ -61,7 +61,7 @@ SYMBOLS = {
     "angle": "∠", "triangle": "△", "therefore": "∴", "because": "∵", "hbar": "ℏ", "ell": "ℓ",
     "Re": "ℜ", "Im": "ℑ", "aleph": "ℵ",
     "langle": "⟨", "rangle": "⟩", "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
-    "lvert": "|", "rvert": "|", "vert": "|", "lVert": "‖", "rVert": "‖", "Vert": "‖",
+    "lvert": "|", "rvert": "|", "vert": "|", "lVert": "‖", "rVert": "‖", "Vert": "‖", "|": "‖",
     "{": "{", "}": "}", "%": "%", "$": "$", "&": "&", "#": "#", "_": "_",
 }
 
@@ -270,7 +270,8 @@ class _Parser:
                 num = val
                 while self.pos < len(self.tokens) and self.tokens[self.pos][0] == "char" and (
                         self.tokens[self.pos][1].isdigit() or (self.tokens[self.pos][1] == "." and self.pos + 1 < len(self.tokens)
-                                                               and self.tokens[self.pos + 1][1:2].isdigit())):
+                                                               and self.tokens[self.pos + 1][0] == "char"
+                                                               and self.tokens[self.pos + 1][1][:1].isdigit())):
                     num += self.tokens[self.pos][1]
                     self.pos += 1
                 return ("run", num, "")

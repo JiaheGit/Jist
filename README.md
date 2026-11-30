@@ -1,8 +1,10 @@
-# Exam Cheat Sheet Builder
+# Jist — Exam Cheat Sheet Builder
+
+*Jist (say "gist"): the gist of your whole course on one cheat sheet. Named after 芥子 (jièzǐ), a mustard seed — 芥子纳须弥, a whole mountain inside a tiny seed.*
 
 **You decide what goes on your cheat sheet. The AI does the boring part.**
 
-Made by [Jiahe](https://github.com/Jiahe1137602405) · [PolyForm Noncommercial License](LICENSE)
+Made by [Jiahe](https://github.com/JiaheGit) · [PolyForm Noncommercial License](LICENSE)
 
 A skill for AI coding agents (Claude Code, Codex, Antigravity) that helps you turn your course notes into a dense, printable exam cheat sheet: a Microsoft Word (`.docx`) file, A4 landscape, 4 columns, small print (6 pt English / 5 pt Chinese).
 
@@ -21,7 +23,7 @@ This skill takes over that painful part. It is **not** a "make me a cheat sheet"
 1. **Give it your notes**: a rough Word document, a Markdown/text file with a folder of screenshots, or pasted text in chat.
 2. **Structure check**: it shows sections that are out of order, ideas that appear twice, and the notes you left for the AI (a line you type as `# …` or `## …` in Word). You decide.
 3. **Rewrite in note style**: full sentences become short notes, a few sections at a time. You approve each batch and which terms get highlighted.
-4. **Pictures**: it measures whether the text in each screenshot will still be readable when printed small, and offers to type it out, crop it or resize it. You choose.
+4. **Pictures**: it measures whether the text in each screenshot will still be readable when printed small, and offers to type it out, crop it, resize it, or redraw a hand-drawn graph cleanly. You choose.
 5. **Fit the page budget**: it estimates the length and asks which abbreviations to use and what to trim if it is too long.
 6. **Build**: you get the Word file (plus a black-and-white copy if you want one), checked for page count and layout.
 
@@ -32,6 +34,7 @@ This skill takes over that painful part. It is **not** a "make me a cheat sheet"
 - **Clean formatting**: class titles as a coloured banner, blue sub-headings, orange for key named concepts, blue underline for the phrase to remember. Highlights are kept selective so the important things stand out.
 - **Formulas**: written as real, editable Word equations (also from formula screenshots or LaTeX pasted from an AI chat).
 - **Pictures**: crops blank margins, keeps pictures readable, and wraps text beside them so no space is wasted.
+- **Hand-drawn graphs**: redraws your sketches, trees and networks as clean figures that print readably, shows them next to your original, and swaps them in only after you confirm.
 - **Tables**: sets column widths so each table takes as few lines as possible.
 - **Page fit**: estimates the length while you edit; on a Mac with Microsoft Word it can also check the real layout in Word.
 - **Black-and-white copy**: a mono version for printers without colour.
@@ -42,14 +45,14 @@ This skill takes over that painful part. It is **not** a "make me a cheat sheet"
 
 **Not technical? Ask your AI agent to do it.** Open Claude Code (or Codex / Antigravity) and send:
 
-> Install the exam cheat sheet skill for me by reading https://raw.githubusercontent.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up/main/INSTALL.md
+> Install the exam cheat sheet skill for me by reading https://raw.githubusercontent.com/JiaheGit/Jist/main/INSTALL.md
 
 The agent checks what your computer needs, explains each step in plain words, and asks before installing anything.
 
 **Comfortable with a terminal?** One command (needs Node.js), installs the skill for all three agents:
 
 ```bash
-npx skills add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up -a claude-code codex antigravity -g -y
+npx skills add JiaheGit/Jist -a claude-code codex antigravity -g -y
 ```
 
 Update later with `npx skills update -g -y`.
@@ -57,19 +60,19 @@ Update later with `npx skills update -g -y`.
 <details>
 <summary>Other ways to install</summary>
 
-**As a host plugin** (skills are then namespaced, e.g. `/exam-cheatsheet:exam-cheatsheet`):
+**As a host plugin** (skills are then namespaced, e.g. `/jist:jist`):
 
 ```bash
-# Claude Code (update: claude plugin update exam-cheatsheet)
-/plugin marketplace add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up
-/plugin install exam-cheatsheet@exam-cheatsheet
+# Claude Code (update: claude plugin update jist)
+/plugin marketplace add JiaheGit/Jist
+/plugin install jist@jist
 
 # Codex
-codex plugin marketplace add Jiahe1137602405/Skill-Exam_cheat_sheet_build_up
-codex plugin add exam-cheatsheet@exam-cheatsheet
+codex plugin marketplace add JiaheGit/Jist
+codex plugin add jist@jist
 ```
 
-**Manually**: copy the four folders in `plugins/exam-cheatsheet/skills/` into your agent's skills folder (`~/.claude/skills/`, `~/.codex/skills/` or `~/.gemini/config/skills/`). Keep them side by side: the three smaller skills use the engine inside `exam-cheatsheet/`.
+**Manually**: copy the four folders in `plugins/jist/skills/` into your agent's skills folder (`~/.claude/skills/`, `~/.codex/skills/` or `~/.gemini/config/skills/`). Keep them side by side: the three smaller skills use the engine inside `jist/`.
 
 </details>
 
@@ -92,9 +95,8 @@ The sheet is saved in the folder you are working in.
 
 ## For developers
 
-- The skill instructions are in [`plugins/exam-cheatsheet/skills/exam-cheatsheet/SKILL.md`](plugins/exam-cheatsheet/skills/exam-cheatsheet/SKILL.md); the formatting grammar is in [`CHEATSHEET.md`](plugins/exam-cheatsheet/skills/exam-cheatsheet/CHEATSHEET.md).
+- The skill instructions are in [`plugins/jist/skills/jist/SKILL.md`](plugins/jist/skills/jist/SKILL.md); the formatting grammar is in [`CHEATSHEET.md`](plugins/jist/skills/jist/CHEATSHEET.md).
 - The engine is one standard-library Python script, `scripts/build.py` (run it with `--help` to see the commands).
-- Tests: `python3 tests/run_all_tests.py`. Situations 1–5 use private course material that is not in this repository and are reported as SKIPPED without it; add `CHEATSHEET_TEST_RENDER=1` to also compare the length model with real Word layout (macOS + Word).
 
 ## License
 

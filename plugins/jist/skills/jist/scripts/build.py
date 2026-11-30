@@ -14,6 +14,7 @@ Zero-dependency Python 3 script for:
 8. render        : Measure real page count / fill by laying the .docx out in Microsoft Word (macOS)
 9. outline / reorder / redundancy : structure review (section order, AI notes, repeated content)
 10. math-scan / transcribe-check  : LaTeX formulas ($...$ -> native Word equations) and picture-vs-typed space check
+    redraw-check                    : hand-drawn sketch vs the clean redraw (label size, lines, side-by-side review page)
 11. trim-images  : crop blank margins off screenshots (content keeps its printed size)
 12. image-check / split-image : measure the text in pictures, flag the ones that need a decision, size them to
                    the narrowest readable width, cut text off a drawing
@@ -98,7 +99,7 @@ ZH_LATIN_WEIGHT = (PRESETS["zh"]["chars_per_full_line"] * int(PRESETS["zh"]["sz_
 
 # Colors
 # Hidden credit in every built sheet: Word shows it as the file's "Comments" property (File > Info); nothing prints
-CREDIT_TEXT = "Made with Exam Cheat Sheet Builder by Jiahe · https://github.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up"
+CREDIT_TEXT = "Made with Jist (exam cheat sheet builder) by Jiahe · https://github.com/JiaheGit/Jist"
 
 COLOR_BLACK = "000000"
 COLOR_BLUE = "215E99"
@@ -4570,6 +4571,146 @@ def transcribe_check(draft_path: Path, swaps: list, lang: str = "auto", pages: i
             "total_lines_saved": round(base_total - combined_total, 2), "swaps": results}
 
 
+def _redraw_review_page(work_dir: Path, results: list) -> str:
+    """_review/redraws.html: each hand-drawn original next to its redraw, with the numbers and the label
+    checklist, so the user can confirm in one look that nothing was lost or changed."""
+    import html
+    out_dir = Path(work_dir) / "_review"
+    out_dir.mkdir(exist_ok=True)
+    cards = []
+    for n, r in enumerate(results, 1):
+        if r.get("error"):
+            continue
+        labels = "".join(f"<li>{html.escape(str(x))}</li>" for x in r.get("labels", [])) or "<li>(none listed)</li>"
+        unsure = "".join(f"<li>{html.escape(str(x))}</li>" for x in r.get("uncertain", []))
+        cards.append(
+            f"<section><h2>{n}. {html.escape(r['image'])} → {html.escape(r['redraw'])}</h2>"
+            f"<div class='pair'><figure><img src='../{html.escape(r['image'])}'><figcaption>Your original</figcaption></figure>"
+            f"<figure><img src='../{html.escape(r['redraw'])}'><figcaption>Redraw</figcaption></figure></div>"
+            f"<p>Prints at {r.get('redraw_text_pt')} pt (readable from {r.get('readable_floor_pt')} pt) · "
+            f"sheet lines: original {r.get('lines_with_original')}, redraw {r.get('lines_with_redraw')} "
+            f"({r.get('lines_saved')} saved)</p>"
+            f"<p>Check every label and value from your drawing is on the redraw:</p><ul>{labels}</ul>"
+            + (f"<p><b>Not sure I read these right:</b></p><ul>{unsure}</ul>" if unsure else "")
+            + "</section>")
+    page = ("<!doctype html><meta charset='utf-8'><title>Redraw review</title><style>"
+            "body{font-family:Georgia,serif;max-width:1100px;margin:24px auto;color:#222}"
+            ".pair{display:flex;gap:24px;align-items:flex-start}figure{flex:1;margin:0}"
+            "img{max-width:100%;border:1px solid #ccc;background:#fff}figcaption{color:#666;font-size:14px}"
+            "section{border-top:1px solid #ddd;padding:12px 0}</style>"
+            "<h1>Redrawn figures: please compare</h1>" + "".join(cards))
+    path = out_dir / "redraws.html"
+    path.write_text(page, encoding="utf-8")
+    return str(path)
+
+
+def redraw_check(draft_path: Path, redraws: list, lang: str = "auto", pages: int = 1, apply: bool = False,
+                 floor_pt: float = None) -> dict:
+    """Compare a hand-drawn picture (sketch, graph, tree, network) with the clean figure the agent redrew from it.
+    redraws: [{"image": "assets/image27.png", "redraw": "assets/k_bb.png", "drawn_font_pt": 6,
+               "width_pct": 70 (optional), "labels": ["every label and value copied from the original"],
+               "uncertain": ["is it 1950 or 1930?"], "confirmed": false}].
+    The redraw must be saved by a plotting tool with its dpi (>= 200), so its printed label size is exact.
+    Measures the redraw's printed label size (placed at width_pct, or at the narrowest readable width), and the
+    sheet lines with the original (now, and enlarged to a readable size if it is unreadable) vs with the redraw.
+    A redraw changes the student's own drawing, so it is applied only after the user compared the two
+    ("confirmed": true, after looking at _review/redraws.html) and only if its labels print readably."""
+    md_text = draft_path.read_text(encoding="utf-8")
+    assets_base = draft_path.parent
+    floor = floor_pt or READABLE_FLOOR_PT[detect_language(md_text, lang)]
+    col_pt = COL_W_EMU / float(EMU_PER_PT)
+    base_total = estimate_markdown_lines(md_text, assets_base, lang, pages)["total_lines"]
+    tags = {r: t for _, t, r in reversed(_draft_image_tags(md_text))}
+    results, accepted = [], []
+    for rd in redraws:
+        orig_rel, new_rel = rd.get("image", "").split("#")[0], rd.get("redraw", "").split("#")[0]
+        res = {"image": orig_rel, "redraw": new_rel, "labels": rd.get("labels") or [],
+               "uncertain": rd.get("uncertain") or [], "readable_floor_pt": floor}
+        tag = tags.get(orig_rel)
+        drawn_w = rd.get("drawn_width_pt") or (png_drawn_width_pt(assets_base / new_rel)
+                                               if (assets_base / new_rel).exists() else None)
+        if not tag:
+            res["error"] = f"image not found in draft: {orig_rel}"
+        elif not (assets_base / new_rel).exists():
+            res["error"] = f"redraw file not found: {new_rel}"
+        elif not rd.get("drawn_font_pt"):
+            res["error"] = "drawn_font_pt missing: give the smallest normal label size you drew with"
+        elif not drawn_w:
+            res["error"] = "drawn width unknown: save the redraw with savefig(dpi=300 or more), or add drawn_width_pt"
+        if res.get("error"):
+            results.append(res)
+            continue
+        font = float(rd["drawn_font_pt"])
+        pi = parse_image_tag(tag, assets_base)
+        # The original as it is now, and at a readable size (keeping an unreadable original saves nothing)
+        try:
+            meas = measure_picture(assets_base / orig_rel, pi["cx"], floor)
+        except Exception:
+            meas = None
+        res["lines_with_original"] = base_total
+        if meas and meas.get("printed_text_pt") is not None:
+            res["original_text_pt_now"] = meas["printed_text_pt"]
+            if meas["printed_text_pt"] < floor and meas["readable_width_pt"] * EMU_PER_PT <= COL_W_EMU:
+                big = _resize_tag(tag, pi, int(meas["readable_width_pt"] * EMU_PER_PT), assets_base)
+                res["lines_with_readable_original"] = estimate_markdown_lines(
+                    md_text.replace(tag, big, 1), assets_base, lang, pages)["total_lines"]
+            elif meas["printed_text_pt"] < floor:
+                res["original_note"] = (f"the original cannot be readable in one column "
+                                        f"({meas['text_pt_at_full_column']} pt at full width)")
+        # The redraw, placed where the original was
+        want = drawn_figure_measure(drawn_w, font, drawn_w, floor)["readable_width_pt"]
+        width_pt = col_pt * float(rd["width_pct"]) / 100.0 if rd.get("width_pct") else min(col_pt, max(want, 1.0))
+        # A fresh shorthand in the original's layout family, so the redraw keeps its own proportions
+        pct = max(5, min(100, math.ceil(100 * width_pt / col_pt)))
+        if pi["mode"] == "inline":
+            spec = f"inline-{pct}"
+        elif pi.get("side") == "left" and pct <= 48:
+            spec = f"left-{pct}"
+        elif pi["mode"] == "anchor" and pct <= 48:
+            spec = f"right-{pct}"
+        else:
+            spec = f"w{pct}"
+        new_tag = f"![]({new_rel}#{spec})"
+        placed = parse_image_tag(new_tag, assets_base)["cx"] / float(EMU_PER_PT)
+        dm = drawn_figure_measure(placed, font, drawn_w, floor)
+        new_md = md_text.replace(tag, new_tag, 1)
+        total = estimate_markdown_lines(new_md, assets_base, lang, pages)["total_lines"]
+        readable = dm["printed_text_pt"] >= floor
+        res.update({"redraw_tag": new_tag, "redraw_width_pct_of_column": round(100 * placed / col_pt),
+                    "redraw_text_pt": dm["printed_text_pt"], "redraw_readable": readable,
+                    "redraw_readable_width_pct_of_column": dm["readable_width_pct_of_column"],
+                    "lines_with_redraw": total, "lines_saved": round(base_total - total, 2),
+                    "needs_user_check": not rd.get("confirmed")})
+        if not readable:
+            res["next_step"] = (f"labels print at {dm['printed_text_pt']} pt (< {floor}): place it wider (needs "
+                                f"{dm['readable_width_pct_of_column']}% of the column) or redraw with larger labels")
+        elif not rd.get("confirmed"):
+            res["next_step"] = ("show _review/redraws.html; ask the user to compare (Part C, --about the original) "
+                                "and every uncertain reading (Part E); then add \"confirmed\": true")
+        if not res["labels"]:
+            res.setdefault("warnings", []).append("no labels listed: copy every label and value from the original "
+                                                  "into \"labels\" so the user can check none was lost")
+        results.append(res)
+        if readable and rd.get("confirmed"):
+            accepted.append((tag, new_tag, orig_rel))
+    review = _redraw_review_page(assets_base, results) if any(not r.get("error") for r in results) else None
+    new_lines, backup = md_text.splitlines(), None
+    for tag, new_tag, orig_rel in accepted:
+        i = next(k for k, ln in enumerate(new_lines) if tag in ln)
+        new_lines[i] = new_lines[i].replace(tag, new_tag, 1)
+        new_lines.insert(i, f"<!-- redrawn-from: {orig_rel} -->")
+    new_text = "\n".join(new_lines) + "\n"
+    combined_total = estimate_markdown_lines(new_text, assets_base, lang, pages)["total_lines"] if accepted else base_total
+    if apply and accepted:
+        backup = draft_path.with_name(draft_path.stem + ".pre-redraw" + draft_path.suffix)
+        shutil.copy2(draft_path, backup)
+        draft_path.write_text(new_text, encoding="utf-8")
+    return {"draft_path": str(draft_path), "applied": bool(apply and accepted), "backup_draft": str(backup) if backup else None,
+            "review_page": review, "readable_floor_pt": floor, "lines_before": base_total,
+            "lines_after_confirmed_redraws": combined_total, "total_lines_saved": round(base_total - combined_total, 2),
+            "redraws": results}
+
+
 _TAG_RE = re.compile(r"(!\[[^\]]*\]\()([^)#]+)(?:#([^)]+))?\)")
 
 
@@ -5087,7 +5228,7 @@ def split_image(draft_path: Path, specs: list, lang: str = "auto", pages: int = 
 # Question gate: the agent must ask the user enough specific questions
 # ============================================================================
 # Ledger of what needed the user's decision (written by outline, redundancy, image-check, estimate,
-# transcribe-check and split-image; values only grow, so fixing an issue never lowers the requirement), and the
+# transcribe-check, redraw-check and split-image; values only grow, so fixing an issue never lowers the requirement), and the
 # question log (questions.json, written with log-question). `build` refuses to run until the gate passes.
 
 REQUIREMENTS_FILE = "question_requirements.json"
@@ -5145,7 +5286,9 @@ def count_top_sections(md_text: str) -> int:
 def _flagged_needing_question(led: dict) -> list:
     """Flagged pictures minus the pure-text ones typed out by transcribe-check (the user asked not to be asked)."""
     typed = set(led.get("pure_text_typed", []))
-    return [i for i in led.get("flagged_images", []) if i not in typed and i.split("#")[0] not in typed]
+    out = [i for i in led.get("flagged_images", []) if i not in typed and i.split("#")[0] not in typed]
+    seen = {i.split("#")[0] for i in out}
+    return out + [i for i in led.get("redraws_to_confirm", []) if i.split("#")[0] not in seen]
 
 
 def question_requirements(work_dir: Path, draft_path: Path = None) -> dict:
@@ -5587,7 +5730,7 @@ DEFAULT_TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "template
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Exam Cheat Sheet Universal Builder Engine")
+    parser = argparse.ArgumentParser(description="Jist — Exam Cheat Sheet Universal Builder Engine")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     # 1. extract-docx
@@ -5703,6 +5846,16 @@ def main():
     p_tc.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
     p_tc.add_argument("--pages", type=int, default=1)
     p_tc.add_argument("--floor-pt", type=float, default=None)
+
+    p_rd = sub.add_parser("redraw-check", help="Compare hand-drawn pictures with their clean redraws (size, lines, review page)")
+    p_rd.add_argument("draft", type=Path)
+    p_rd.add_argument("--redraws-json", type=Path, required=True,
+                      help='[{"image": "assets/sketch.png", "redraw": "assets/k_x.png", "drawn_font_pt": 6, '
+                           '"labels": [...], "uncertain": [...], "confirmed": false}]')
+    p_rd.add_argument("--apply", action="store_true", help="Swap in the confirmed, readable redraws (backup kept)")
+    p_rd.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
+    p_rd.add_argument("--pages", type=int, default=1)
+    p_rd.add_argument("--floor-pt", type=float, default=None)
 
     p_tf = sub.add_parser("table-fit", help="Column widths that make each table take the fewest lines (+ wording hints)")
     p_tf.add_argument("draft", type=Path)
@@ -5878,6 +6031,13 @@ def main():
                  and r.get("decision") == "use_text" and not r.get("needs_user_check") and not r.get("unknown_latex_commands")]
         record_requirements(args.draft.parent, {"doubts": [f"{r['image']}: {u}" for r in res["swaps"] for u in r.get("uncertain", [])],
                                                 "pure_text_typed": typed})
+        print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "redraw-check":
+        redraws = json.loads(args.redraws_json.read_text(encoding="utf-8"))
+        res = redraw_check(args.draft, redraws, args.lang, args.pages, args.apply, args.floor_pt)
+        ok = [r for r in res["redraws"] if not r.get("error")]
+        record_requirements(args.draft.parent, {"redraws_to_confirm": [r["image"] for r in ok],
+                                                "doubts": [f"{r['image']}: {u}" for r in ok for u in r.get("uncertain", [])]})
         print(json.dumps(res, indent=2, ensure_ascii=False))
     elif args.cmd == "table-fit":
         print(json.dumps(table_fit(args.draft, args.apply, args.only, args.lang), indent=2, ensure_ascii=False))
