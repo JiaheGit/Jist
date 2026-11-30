@@ -1,55 +1,43 @@
-# Jist — Exam Cheat Sheet Builder
+<div align="center">
+  <img src="assets/brand/jist-lockup.png" width="420" alt="Jist 芥子" />
+  <p><b>Your whole course, on one page.</b></p>
+  <p>English · <a href="README_CN.md">中文</a></p>
+  <a href="https://github.com/JiaheGit/Jist/stargazers"><img src="https://img.shields.io/github/stars/JiaheGit/Jist?style=flat-square" alt="Stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue.svg?style=flat-square" alt="License"></a>
+</div>
 
-*Jist (say "gist"): the gist of your whole course on one cheat sheet. Named after 芥子 (jièzǐ), a mustard seed — 芥子纳须弥, a whole mountain inside a tiny seed.*
+## Why
 
-**You decide what goes on your cheat sheet. The AI does the boring part.**
+**Jist** (say "gist") is a skill for AI coding agents (Claude Code, Codex, Antigravity) that turns your course notes into a dense, printable exam cheat sheet: a Microsoft Word (`.docx`) file, A4 landscape, 4 columns, 6 pt English / 5 pt Chinese.
 
-Made by [Jiahe](https://github.com/JiaheGit) · [PolyForm Noncommercial License](LICENSE)
+The name has two halves. *Gist* is the essence of a thing. **芥子** (jièzǐ) is a mustard seed: in the Chinese saying 芥子纳须弥, a single mustard seed holds a whole mountain. That is the job: the gist of a whole course, inside one small page.
 
-A skill for AI coding agents (Claude Code, Codex, Antigravity) that helps you turn your course notes into a dense, printable exam cheat sheet: a Microsoft Word (`.docx`) file, A4 landscape, 4 columns, small print (6 pt English / 5 pt Chinese).
+**You decide what goes on your cheat sheet. Jist does the boring part.** It works only from your own notes, and it asks you before anything is removed, merged, abbreviated or guessed.
 
-## What it is, and what it is not
+## Showcase
 
-Making a cheat sheet is one of the best ways to review a course. Deciding what matters, what to cut and how ideas connect is where the learning happens. The painful part is everything around it: reordering lecture notes, shortening sentences, resizing screenshots, fixing tables, and fighting Word until it all fits on one page.
-
-This skill takes over that painful part. It is **not** a "make me a cheat sheet" button:
-
-- It works only from **your** notes. It does not invent content.
-- It **asks you** before anything is removed, merged, abbreviated or guessed, and it points to the exact spot in your own file (page, heading, first words) so you can answer quickly.
-- You stay in charge of the page budget: 1, 2, 3… A4 pages.
-
-## How a session goes
-
-1. **Give it your notes**: a rough Word document, a Markdown/text file with a folder of screenshots, or pasted text in chat.
-2. **Structure check**: it shows sections that are out of order, ideas that appear twice, and the notes you left for the AI (a line you type as `# …` or `## …` in Word). You decide.
-3. **Rewrite in note style**: full sentences become short notes, a few sections at a time. You approve each batch and which terms get highlighted.
-4. **Pictures**: it measures whether the text in each screenshot will still be readable when printed small, and offers to type it out, crop it, resize it, or redraw a hand-drawn graph cleanly. You choose.
-5. **Fit the page budget**: it estimates the length and asks which abbreviations to use and what to trim if it is too long.
-6. **Build**: you get the Word file (plus a black-and-white copy if you want one), checked for page count and layout.
-
-## What it does for you
-
-- **Restructuring**: puts lectures back in course order, finds repeated explanations, and moves sections without changing a word.
-- **Note-style rewriting**: shortens wording, packs lists into compact lines or small tables, and suggests abbreviations you approve one by one.
-- **Clean formatting**: class titles as a coloured banner, blue sub-headings, orange for key named concepts, blue underline for the phrase to remember. Highlights are kept selective so the important things stand out.
-- **Formulas**: written as real, editable Word equations (also from formula screenshots or LaTeX pasted from an AI chat).
-- **Pictures**: crops blank margins, keeps pictures readable, and wraps text beside them so no space is wasted.
-- **Hand-drawn graphs**: redraws your sketches, trees and networks as clean figures that print readably, shows them next to your original, and swaps them in only after you confirm.
-- **Tables**: sets column widths so each table takes as few lines as possible.
-- **Page fit**: estimates the length while you edit; on a Mac with Microsoft Word it can also check the real layout in Word.
-- **Black-and-white copy**: a mono version for printers without colour.
-- **Nothing extra printed**: the sheet carries only your notes. A one-line credit to this project sits in the Word file's properties (File → Info → Comments), never on the page.
-- **Already have a finished sheet?** It can change only the highlighting and colours of an existing `.docx`, without touching your text or layout.
+<table>
+<tr>
+  <td align="center" width="33%"><img src="assets/showcase/card-02.jpg" alt="Condense"><br><b>Condense</b><br><sub>68 pages of rough notes → 2 A4 pages</sub></td>
+  <td align="center" width="33%"><img src="assets/showcase/card-03.jpg" alt="Compare"><br><b>Compare</b><br><sub>scattered points → one table</sub></td>
+  <td align="center" width="33%"><img src="assets/showcase/card-04.jpg" alt="Formulas"><br><b>Formulas</b><br><sub>handwriting → Word equation</sub></td>
+</tr>
+<tr>
+  <td align="center" width="33%"><img src="assets/showcase/card-05.jpg" alt="Drawings"><br><b>Drawings</b><br><sub>your sketch → a clean figure</sub></td>
+  <td align="center" width="33%"><img src="assets/showcase/card-06.jpg" alt="Print"><br><b>Print</b><br><sub>colour or mono, still clear</sub></td>
+  <td align="center" width="33%"><img src="assets/showcase/card-07.jpg" alt="Real use"><br><b>Real use</b><br><sub>built for my own finals</sub></td>
+</tr>
+</table>
 
 ## Install
 
 **Not technical? Ask your AI agent to do it.** Open Claude Code (or Codex / Antigravity) and send:
 
-> Install the exam cheat sheet skill for me by reading https://raw.githubusercontent.com/JiaheGit/Jist/main/INSTALL.md
+> Install the Jist exam cheat sheet skill for me by reading https://raw.githubusercontent.com/JiaheGit/Jist/main/INSTALL.md
 
 The agent checks what your computer needs, explains each step in plain words, and asks before installing anything.
 
-**Comfortable with a terminal?** One command (needs Node.js), installs the skill for all three agents:
+**Comfortable with a terminal?** One command (needs Node.js) installs the skill for all three agents:
 
 ```bash
 npx skills add JiaheGit/Jist -a claude-code codex antigravity -g -y
@@ -76,27 +64,65 @@ codex plugin add jist@jist
 
 </details>
 
-### What your computer needs
-
+**What your computer needs**
 - **Python 3**. Nothing else to install; `numpy` is used only if you already have it.
 - **Something to open `.docx` files**: Microsoft Word (best), WPS, Pages, LibreOffice or Google Docs.
-- **Optional**: Microsoft Word on a Mac, for the real page-fit check. Without it, the skill uses its own length model (accurate to about ±0.025 page).
+- **Optional**: Microsoft Word on a Mac, for the real page-fit check. Without it, Jist uses its own length model.
 
-## Start using it
+## Use
 
-Just talk to your agent. For example:
+Just talk to your agent; no slash command needed:
 
 - "Make a 1-page cheat sheet from `Stats_review.docx`."
 - "Turn `notes.md` and the screenshots in `slides/` into a 2-page exam cheat sheet."
 - "My cheat sheet is finished. Only fix the highlighting in `final.docx`."
 - "帮我把这份复习笔记做成一页考试小抄（Word）。"
 
+| Language | Body size | Support |
+| :--- | :--- | :--- |
+| English | 6 pt | complete |
+| Chinese (简体 / 繁體) | 5 pt | complete |
+
 The sheet is saved in the folder you are working in.
 
-## For developers
+## What Jist does
+
+Jist splits the work. **Your AI agent** reads, understands and rewrites; **Jist's instructions** decide when it must stop and ask you; **Jist's engine** (`build.py`) measures and lays out, the same way every time.
+
+| Function | What happens | How it is checked |
+| :--- | :--- | :--- |
+| **Condense** | Lossless tightening, then note-style rewriting a few sections at a time, then only the abbreviations you approve | Page estimate after every stage: raw → tightened → abbreviated → final |
+| **Compare** | Points spread across lectures become compact comparison tables | Column widths chosen for the fewest lines (`table-fit`) |
+| **Formulas** | A photo of a handwritten formula, or LaTeX pasted from an AI chat, becomes a real, editable Word equation; unclear symbols are listed and asked | Unknown LaTeX is reported (`math-scan`); typed vs picture compared in lines (`transcribe-check`) |
+| **Drawings** | Hand-drawn graphs, trees and networks are redrawn as clean figures, every label kept | Printed label size and lines saved (`redraw-check`); a side-by-side review page; swapped in only after you confirm |
+| **Pictures** | Screenshots are cropped, typed out, split or resized | The printed text size of every picture is measured against a readable floor (4.5 pt English / 5 pt Chinese) |
+| **Structure** | Lecture order, repeated ideas and your own `#` notes to the AI are reviewed before rewriting | `outline` and `redundancy` find them; `reorder` moves sections without changing a word |
+| **Page fit** | You choose 1, 2, 3… A4 pages | Length model while editing; on a Mac with Word, the real layout and column-gap filling |
+| **Print** | Colour and black-and-white versions; a highlight-only mode for a finished sheet | Highlight limits are checked so the important things stay rare |
+| **You decide** | One specific question per decision, pointing to the exact spot in your own file | The build refuses to run until enough real questions have been answered |
+
+Nothing extra is printed: the sheet carries only your notes. A one-line credit sits in the Word file's properties (File → Info → Comments), never on the page.
+
+## Background
+
+During my bachelor's, every midterm and final came with the same ritual: making a cheat sheet. It overwhelmed me. Most of the hours didn't go into the course at all. They went into fixing format errors (tables breaking, screenshots that wouldn't fit, a column spilling onto a second page) and into agonising over how to condense each topic. Formulas were the worst part: I never learned to type them, so I pasted photos of my handwritten formulas, and those pictures ate up space I didn't have.
+
+Then I noticed something. In the exam itself, I barely looked at the sheet. The real value had already happened while I was making it: deciding what mattered, cutting what didn't, seeing how the ideas connected. The cheat sheet was a way of learning; the paper was almost a by-product.
+
+So I wanted to keep the learning and drop the suffering. Jist leaves every content decision with you and takes over the formatting grind, including turning handwritten formulas and sketches into real, compact Word equations and figures. I built it to help me survive my finals. I hope it helps you survive yours.
+
+## Support
+
+- If Jist helped you, give it a star or share it with a classmate.
+- Found a problem or have an idea? Open an issue or a pull request.
+
+<details>
+<summary>For developers</summary>
 
 - The skill instructions are in [`plugins/jist/skills/jist/SKILL.md`](plugins/jist/skills/jist/SKILL.md); the formatting grammar is in [`CHEATSHEET.md`](plugins/jist/skills/jist/CHEATSHEET.md).
 - The engine is one standard-library Python script, `scripts/build.py` (run it with `--help` to see the commands).
+
+</details>
 
 ## License
 

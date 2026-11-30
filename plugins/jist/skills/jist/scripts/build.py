@@ -1728,7 +1728,7 @@ def strip_md_formatting(text: str) -> str:
     s = re.sub(r"^#{1,6}\s+", "", s)
     s = re.sub(r"^-\s+", "1. ", s)
     # Rendered text is exactly what append_inline_runs emits, so reuse its tokenizer
-    return "".join(_token_inner_text(part) for part in TOKEN_RE.split(s) if part)
+    return "".join(_token_inner_text(part) for part in _token_split(s) if part)
 
 
 FLOAT_WRAP_GAP_EMU = 57150   # distL/distR the builder writes on shorthand side floats (4.5 pt)
@@ -1947,7 +1947,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
             continue
         _, clean_t = split_md_images_and_text(rl)
         body_text_chars += len(strip_md_formatting(clean_t))
-        parts = [p for p in TOKEN_RE.split(clean_t) if p]
+        parts = [p for p in _token_split(clean_t) if p]
         for i, part in enumerate(parts):
             if part.startswith("++") and part.endswith("++") and len(part) > 4:
                 key_chars += len(_token_inner_text(part))
@@ -2208,6 +2208,47 @@ TOKEN_RE = re.compile(
 )
 
 
+_SPAN_RE = re.compile(r"(\+\+\*\*|\+\+|\*\*\*|\*\*|__)(.+?)(\*\*\+\+|\+\+|\*\*\*|\*\*|__)")
+_MATH_IN_SPAN_RE = re.compile(r"(?<![\\$\w])\$(?=\S)(?:[^$\\]|\\.)+?(?<=\S)\$(?![\d$])")
+_SPAN_PAIRS = {"++**": "**++", "++": "++", "***": "***", "**": "**", "__": "__"}
+
+
+def _lift_math_out_of_spans(s: str) -> str:
+    """A $formula$ inside a styled span (++key++, __label__, ***concept***) cannot be parsed as one token, so it
+    printed as raw LaTeX. Close the span around each formula: the formula renders as a real equation and the text
+    on either side keeps its style. "++the test $t=b_1/SE$ decides++" -> "++the test++ $t=b_1/SE$ ++decides++"."""
+    if "$" not in s:
+        return s
+
+    def fix(m):
+        op, inner, cl = m.group(1), m.group(2), m.group(3)
+        if _SPAN_PAIRS.get(op) != cl or not _MATH_IN_SPAN_RE.search(inner):
+            return m.group(0)
+        out, pos = [], 0
+        for mm in _MATH_IN_SPAN_RE.finditer(inner):
+            before = inner[pos:mm.start()]
+            if before.strip():
+                lead, core, trail = re.match(r"(\s*)(.*?)(\s*)$", before, re.S).groups()
+                out.append(f"{lead}{op}{core}{cl}{trail}")
+            else:
+                out.append(before)
+            out.append(mm.group(0))
+            pos = mm.end()
+        after = inner[pos:]
+        if after.strip():
+            lead, core, trail = re.match(r"(\s*)(.*?)(\s*)$", after, re.S).groups()
+            out.append(f"{lead}{op}{core}{cl}{trail}")
+        else:
+            out.append(after)
+        return "".join(out)
+
+    return _SPAN_RE.sub(fix, s)
+
+
+def _token_split(s: str) -> list:
+    return TOKEN_RE.split(_lift_math_out_of_spans(s))
+
+
 def _classify_token(part: str):
     """Return (rendered_text, style) for one TOKEN_RE.split() piece; style is None for plain text."""
     if part.startswith("`") and part.endswith("`") and len(part) >= 2:
@@ -2312,7 +2353,7 @@ def math_paragraph_extra_lines(text: str, printed_lines: int, preset: dict) -> f
 
 def find_math_spans(text: str) -> list:
     """LaTeX sources of all $...$ formulas in a line (code spans and escapes excluded)."""
-    return [part[1:-1] for part in TOKEN_RE.split(text)
+    return [part[1:-1] for part in _token_split(text)
             if part and part.startswith("$") and part.endswith("$") and len(part) >= 3]
 
 
@@ -2328,7 +2369,7 @@ def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COL
     default_fill (a class-title banner): every run gets the banner's colour, bold and fill so the band stays one
     piece; only italic, underline and sub/superscript of inner tokens are kept.
     """
-    for part in TOKEN_RE.split(md_str):
+    for part in _token_split(md_str):
         if not part:
             continue
         text, style = _classify_token(part)
