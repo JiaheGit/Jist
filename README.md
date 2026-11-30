@@ -2,6 +2,8 @@
 
 **You decide what goes on your cheat sheet. The AI does the boring part.**
 
+Made by [Jiahe](https://github.com/Jiahe1137602405) · [PolyForm Noncommercial License](LICENSE)
+
 A skill for AI coding agents (Claude Code, Codex, Antigravity) that helps you turn your course notes into a dense, printable exam cheat sheet: a Microsoft Word (`.docx`) file, A4 landscape, 4 columns, small print (6 pt English / 5 pt Chinese).
 
 ## What it is, and what it is not
@@ -33,6 +35,7 @@ This skill takes over that painful part. It is **not** a "make me a cheat sheet"
 - **Tables**: sets column widths so each table takes as few lines as possible.
 - **Page fit**: estimates the length while you edit; on a Mac with Microsoft Word it can also check the real layout in Word.
 - **Black-and-white copy**: a mono version for printers without colour.
+- **Nothing extra printed**: the sheet carries only your notes. A one-line credit to this project sits in the Word file's properties (File → Info → Comments), never on the page.
 - **Already have a finished sheet?** It can change only the highlighting and colours of an existing `.docx`, without touching your text or layout.
 
 ## Install

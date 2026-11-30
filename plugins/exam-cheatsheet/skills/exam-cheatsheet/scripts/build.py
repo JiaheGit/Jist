@@ -97,6 +97,9 @@ ZH_LATIN_WEIGHT = (PRESETS["zh"]["chars_per_full_line"] * int(PRESETS["zh"]["sz_
     (PRESETS["en"]["chars_per_full_line"] * int(PRESETS["en"]["sz_half_pt"]))
 
 # Colors
+# Hidden credit in every built sheet: Word shows it as the file's "Comments" property (File > Info); nothing prints
+CREDIT_TEXT = "Made with Exam Cheat Sheet Builder by Jiahe · https://github.com/Jiahe1137602405/Skill-Exam_cheat_sheet_build_up"
+
 COLOR_BLACK = "000000"
 COLOR_BLUE = "215E99"
 COLOR_BLUE_ALT = "156082"
@@ -2662,6 +2665,15 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
 IMAGE_CONTENT_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "gif": "image/gif"}
 
 
+def _add_credit_to_core_xml(core_xml: bytes) -> bytes:
+    """Write CREDIT_TEXT as <dc:description> (Word's "Comments" property), replacing any existing one."""
+    xml = core_xml.decode("utf-8")
+    xml = re.sub(r"<dc:description>.*?</dc:description>|<dc:description\s*/>", "", xml, flags=re.S)
+    credit = CREDIT_TEXT.replace("&", "&amp;").replace("<", "&lt;")
+    xml = xml.replace("</cp:coreProperties>", f"<dc:description>{credit}</dc:description></cp:coreProperties>")
+    return xml.encode("utf-8")
+
+
 def _add_image_content_types(ct_xml: bytes, used_exts: set) -> bytes:
     """Declare a <Default> content type for every embedded image extension; Word reports
     'unreadable content' for a .jpg part when the template only declares png."""
@@ -2806,6 +2818,9 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
                 if item.filename == "[Content_Types].xml":
                     used_exts = {Path(media_name).suffix.lstrip(".") for _, (_, media_name, _) in image_registry.items()}
                     zout.writestr(item, _add_image_content_types(zin.read(item.filename), used_exts))
+                    continue
+                if item.filename == "docProps/core.xml":
+                    zout.writestr(item, _add_credit_to_core_xml(zin.read(item.filename)))
                     continue
                 zout.writestr(item, zin.read(item.filename))
 
