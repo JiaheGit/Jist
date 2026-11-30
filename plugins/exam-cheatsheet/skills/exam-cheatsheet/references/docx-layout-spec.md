@@ -13,6 +13,8 @@
   2. Use **flush-left lines** (no `- `) when items need separate lines.
   3. Use **compact `TableGrid` tables (`3840 dxa`)** to compare 3+ items across shared attributes.
 
+Titles (`#`/`##`, not `## Lead::`) carry `<w:keepNext/>`, and a table's header row carries `<w:cantSplit/>` + `<w:tblHeader/>` with `keepNext` on its paragraphs, so neither is left alone at a column bottom.
+
 ## 3. Color, Bold, Italic & Underline Hierarchy (`w:rPr`)
 - **Class-title banner** (white `#FFFFFF` bold on teal `#3C898A` run shading `<w:shd w:fill>`): `# Class Title`, the class / module / week level. Mono print: black bold on light grey `#D9D9D9`.
 - **Black bold** (`#000000` + `<w:b/>`): `__Bold Phrase__` or `[b:text]`. Rare structural contrast labels (`__Exam tip__`, `__Common mistakes__`).

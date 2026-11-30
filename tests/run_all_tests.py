@@ -696,6 +696,14 @@ def test_situation_6_generic_non_sample_inputs(work_root: Path) -> dict:
     checks["dunder_literal"] = _run_texts("def __init__(self) and __repr__") == [
         ("def __init__(self) and __repr__", "000000", False, "")]
     checks["black_bold_still_works"] = len(_run_texts("__Key Point__: x")) == 2
+    # A lowercase one-word label is bold (not mistaken for a Python dunder); a lone dunder stays literal
+    checks["lowercase_label_bold"] = [t for t, *_ in _run_texts("__undirected__ arcs")] == ["undirected", " arcs"]
+    checks["lone_dunder_literal"] = [t for t, *_ in _run_texts("__init__")] == ["__init__"] and \
+        [t for t, *_ in _run_texts("__post_init__")] == ["__post_init__"]
+    # ~sub~ / ^sup^ inside a styled span keep the span's style (they printed raw tildes before)
+    nested = _run_texts("__Why c~i~≥0:__ ++B^-1^b++")
+    checks["nested_sub_sup_in_styles"] = [(t, v) for t, _, _, v in nested if t.strip()] == [
+        ("Why c", ""), ("i", "subscript"), ("≥0:", ""), ("B", ""), ("-1", "superscript"), ("b", "")]
     checks["grammar_still_works"] = [c for _, c, _, _ in _run_texts("***Term***: ++key++ and H~2~O")][:3] == [
         engine.COLOR_ORANGE, "000000", engine.COLOR_BLUE]
 

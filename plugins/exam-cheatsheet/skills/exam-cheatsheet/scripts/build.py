@@ -2177,8 +2177,19 @@ def make_drawing_run(img_info: dict, rid: str, doc_pr_id: int, preset: dict):
 
 # Inline grammar tokens. Openers must not follow a letter/digit so literal text such as "C++ and C++",
 # "2**10" or "x_1__y" is never parsed as formatting; ~sub~ / ^sup^ cannot contain whitespace (Pandoc rule),
-# so "~5 and ~10" stays literal; __lowercase_identifier__ (Python dunders such as __init__) stays literal,
-# use [b:...] for black bold in that case. `code spans` and backslash escapes (\+ \* \_ \~ \^) are always literal.
+# so "~5 and ~10" stays literal; Python dunders (__init__, __repr__, any __name_with_underscore__) stay literal,
+# use [b:...] for black bold in that case; a plain lowercase word such as __undirected__ is black bold.
+# `code spans` and backslash escapes (\+ \* \_ \~ \^) are always literal.
+_DUNDER_NAMES = (
+    "init|new|del|repr|str|bytes|format|hash|bool|getattr|getattribute|setattr|delattr|dir|get|set|delete|call|len|"
+    "iter|aiter|next|anext|reversed|contains|getitem|setitem|delitem|missing|enter|exit|aenter|aexit|await|eq|ne|lt|"
+    "le|gt|ge|add|radd|iadd|sub|rsub|isub|mul|rmul|imul|matmul|truediv|floordiv|mod|divmod|pow|neg|pos|abs|invert|"
+    "and|or|xor|lshift|rshift|round|index|int|float|complex|name|main|doc|file|dict|class|slots|module|all|version|"
+    "future|builtins|annotations|qualname|path|package|loader|spec|cached|mro|bases|subclasses|weakref|sizeof|"
+    "reduce|copy|deepcopy|getstate|setstate|fspath|length_hint"
+)
+# A dunder: a known Python special name, or any lowercase name with an inner underscore (__post_init__)
+_DUNDER_LOOKAHEAD = rf"(?:(?:{_DUNDER_NAMES})|[a-z0-9]+_[a-z0-9_]*)__(?![A-Za-z0-9_])"
 TOKEN_RE = re.compile(
     r"(`[^`]+`"
     r"|(?<![\\$\w])\$(?=\S)(?:[^$\\]|\\.)+?(?<=\S)\$(?![\d$])"
@@ -2188,7 +2199,7 @@ TOKEN_RE = re.compile(
     r"|\[blue-b:[^\]]+\]|\[orange:[^\]]+\]|\[b:[^\]]+\]"
     r"|(?<![A-Za-z0-9*])\*\*\*(?=\S)(?:(?!\*\*\*).)+\*\*\*"
     r"|(?<![A-Za-z0-9*])\*\*(?=\S)(?:(?!\*\*).)+\*\*"
-    r"|(?<![A-Za-z0-9_])__(?![a-z0-9_]+__(?![A-Za-z0-9_]))(?=\S)(?:(?!__).)+__(?![A-Za-z0-9_])"
+    rf"|(?<![A-Za-z0-9_])__(?!{_DUNDER_LOOKAHEAD})(?=\S)(?:(?!__).)+__(?![A-Za-z0-9_])"
     r"|~[^~\s]+~|\^[^^\s]+\^)"
 )
 
@@ -2215,7 +2226,8 @@ def _classify_token(part: str):
         return part[3:-3].strip("*_"), _role_style("concept")
     if part.startswith("**") and part.endswith("**") and len(part) > 4:
         return part[2:-2].strip("*_"), _role_style("concept")
-    if part.startswith("__") and part.endswith("__") and len(part) > 4:
+    if part.startswith("__") and part.endswith("__") and len(part) > 4 \
+            and not re.fullmatch("__" + _DUNDER_LOOKAHEAD, part):   # a lone __init__ is literal text
         return part[2:-2], _role_style("label")
     if part.startswith("~") and part.endswith("~") and len(part) > 2:
         return part[1:-1], {"vert": "subscript"}
@@ -2224,8 +2236,32 @@ def _classify_token(part: str):
     return part, None
 
 
+# Sub/superscripts and escapes inside a styled span (__Why c~i~≥0:__, ++y~j~ ≥ y~i~++, ***B^-1^***)
+_INNER_RE = re.compile(r"(~[^~\s]+~|\^[^^\s]+\^|\\[*+_~^\[\]`|])")
+
+
+def _inner_pieces(text: str) -> list:
+    """[(text, vert)] for the inside of a styled span: ~sub~ / ^sup^ become subscript / superscript pieces."""
+    out = []
+    for piece in _INNER_RE.split(text):
+        if not piece:
+            continue
+        if len(piece) > 2 and piece[0] == piece[-1] == "~":
+            out.append((piece[1:-1], "subscript"))
+        elif len(piece) > 2 and piece[0] == piece[-1] == "^":
+            out.append((piece[1:-1], "superscript"))
+        elif len(piece) == 2 and piece[0] == "\\":
+            out.append((piece[1], ""))
+        else:
+            out.append((piece, ""))
+    return out
+
+
 def _token_inner_text(part: str) -> str:
-    return _classify_token(part)[0]
+    text, style = _classify_token(part)
+    if style and "math" not in style and "vert" not in style:
+        return "".join(t for t, _ in _inner_pieces(text))
+    return text
 
 
 # Word math is set in Cambria Math at the body size. A formula up to MATH_EXACT_MAX_EM tall (plain symbols,
@@ -2294,19 +2330,22 @@ def append_inline_runs(p_el, md_str: str, preset: dict, default_color: str = COL
         text, style = _classify_token(part)
         if default_fill and not (style and "math" in style):
             style = style or {}
-            p_el.append(make_text_run(text, preset, default_color, bold=default_bold, italic=style.get("italic", False),
-                                      underline=style.get("underline", False), vert=style.get("vert", ""),
-                                      fill=default_fill))
+            pieces = _inner_pieces(text) if style and "vert" not in style else [(text, style.get("vert", ""))]
+            for t, vert in pieces:
+                p_el.append(make_text_run(t, preset, default_color, bold=default_bold, italic=style.get("italic", False),
+                                          underline=style.get("underline", False), vert=vert, fill=default_fill))
         elif style and "math" in style:
             p_el.append(latex_to_omml(style["math"], preset["sz_half_pt"])[0])
         elif style is None or "color" not in style:
             # Plain text, code spans, escapes and sub/superscripts inherit the paragraph's default look
             p_el.append(make_text_run(text, preset, default_color, bold=default_bold, vert=(style or {}).get("vert", "")))
         else:
-            p_el.append(make_text_run(
-                text, preset, style["color"],
-                bold=style.get("bold", False), italic=style.get("italic", False), underline=style.get("underline", False),
-            ))
+            for t, vert in _inner_pieces(text):
+                p_el.append(make_text_run(
+                    t, preset, style["color"],
+                    bold=style.get("bold", False), italic=style.get("italic", False),
+                    underline=style.get("underline", False), vert=vert,
+                ))
 
 
 def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_image_fn, in_table: bool = False):
@@ -2315,6 +2354,10 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
     pPr = ET.SubElement(p, f"{{{NS['w']}}}pPr")
 
     imgs, txt = split_md_images_and_text(line)
+    # A title line ("# " / "## ", not a "## Lead:: body" line) stays in the same column as the next paragraph's
+    # first line, so a heading is never stranded alone at a column bottom.
+    if not in_table and re.match(r"#{1,6}\s", txt) and "::" not in txt:
+        ET.SubElement(pPr, f"{{{NS['w']}}}keepNext")
     if not in_table and txt.startswith("- "):
         txt = txt[2:]
         pStyle = ET.SubElement(pPr, f"{{{NS['w']}}}pStyle")
@@ -2590,8 +2633,14 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
         gc = ET.SubElement(tblGrid, f"{{{NS['w']}}}gridCol")
         gc.set(f"{{{NS['w']}}}w", str(cw))
 
-    for r_cells in rows:
+    for row_i, r_cells in enumerate(rows):
         tr = ET.SubElement(tbl, f"{{{NS['w']}}}tr")
+        if row_i == 0 and len(rows) > 1:
+            # Header row: never split, repeated by Word when the table breaks, and kept with the first body row
+            # (keepNext on its paragraphs) so it is never stranded alone at a column bottom.
+            trPr = ET.SubElement(tr, f"{{{NS['w']}}}trPr")
+            ET.SubElement(trPr, f"{{{NS['w']}}}cantSplit")
+            ET.SubElement(trPr, f"{{{NS['w']}}}tblHeader")
         for c_i in range(len(col_widths)):
             cell_md = r_cells[c_i] if c_i < len(r_cells) else ""
             tc = ET.SubElement(tr, f"{{{NS['w']}}}tc")
@@ -2602,7 +2651,10 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
 
             sub_paras = cell_md.split("<br>") if cell_md else [""]
             for sp in sub_paras:
-                tc.append(build_paragraph_el(sp.strip(), preset, assets_base, register_image_fn, in_table=True))
+                cell_p = build_paragraph_el(sp.strip(), preset, assets_base, register_image_fn, in_table=True)
+                if row_i == 0 and len(rows) > 1:
+                    cell_p.find("w:pPr", NS).insert(0, ET.Element(f"{{{NS['w']}}}keepNext"))
+                tc.append(cell_p)
 
     return tbl
 
@@ -3215,7 +3267,17 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     # Verify no leftover grammar markers in rendered <w:t> text. Only markers with no legitimate literal use
     # are flagged, so text such as "C++", "2**10" or "__init__" is not a false positive.
     full_rendered_text = "".join(t.text or "" for t in body.findall(".//w:t", NS))
-    leftover_md = bool(re.search(r"\[blue-b:|\[orange:|\[b:|\*\*\*|\+\+\*\*|\*\*\+\+", full_rendered_text))
+    # Checked per paragraph: raw ~sub~ / ^sup^, a bold label left as __text__ (not a Python dunder), and
+    # backslash escapes that printed their backslash (\|).
+    leftover_re = re.compile(r"\[blue-b:|\[orange:|\[b:|\*\*\*|\+\+\*\*|\*\*\+\+"
+                             r"|~[^~\s]{1,25}~|\^[^^\s]{1,25}\^|\\[*+_~^|]"
+                             rf"|(?<![A-Za-z0-9_])__(?!{_DUNDER_LOOKAHEAD})[^\s_](?:(?!__).)*?__(?![A-Za-z0-9_])")
+    leftover_samples = []
+    for p_el in body.iter(f"{{{NS['w']}}}p"):
+        p_text = "".join(t.text or "" for t in p_el.findall(".//w:t", NS))
+        for m in leftover_re.finditer(p_text):
+            leftover_samples.append(p_text[max(0, m.start() - 20):m.end() + 10])
+    leftover_md = bool(leftover_samples)
     # LaTeX that reached the page as text (missing $...$) prints as code instead of an equation
     raw_latex_in_text = bool(re.search(r"\\(?:frac|sum|sqrt|begin|left|right|alpha|beta|sigma|mu|bar|hat|cdot|times|le|ge)\b",
                                        full_rendered_text))
@@ -3295,6 +3357,7 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
         "page_fit_source": page_fit_source,
         "render": render_res,
         "checks": checks,
+        "unparsed_md_samples": leftover_samples[:10],
         "metrics": {
             "media_files_count": len(media_files),
             "drawing_nodes_count": len(drawings),
