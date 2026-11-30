@@ -12,6 +12,7 @@ Zero-dependency Python 3 script for:
 7. verify        : Validate generated .docx structure, page fit, image bounds, tables; warn on over-highlighting
 7b. restyle-docx : Highlight-only edit of a finished .docx (titles, clear/mark highlights; text untouched)
 8. render        : Measure real page count / fill by laying the .docx out in Microsoft Word (macOS)
+   export-pdf    : Export the .docx to PDF through Microsoft Word (macOS), to look at the real layout
 9. outline / reorder / redundancy : structure review (section order, AI notes, repeated content)
 10. math-scan / transcribe-check  : LaTeX formulas ($...$ -> native Word equations) and picture-vs-typed space check
     redraw-check                    : hand-drawn sketch vs the clean redraw (label size, lines, side-by-side review page)
@@ -636,6 +637,10 @@ def extract_docx_to_draft(docx_path: Path, output_dir: Path) -> dict:
                 c.attrib.get(f"{{{NS['w']}}}w", "1920")
                 for c in child.findall("w:tblGrid/w:gridCol", NS)
             ]
+            tblpPr = child.find("w:tblPr/w:tblpPr", NS)
+            if tblpPr is not None:
+                side = "left" if tblpPr.attrib.get(f"{{{NS['w']}}}tblpXSpec") == "left" else "right"
+                lines_out.append(f"<!-- table-float: {side} {sum(int(c) for c in cols if str(c).isdigit())} -->")
             lines_out.append(f"<!-- table-cols: {','.join(cols)} -->")
             rows = child.findall("w:tr", NS)
             for r_idx, row in enumerate(rows):
@@ -1764,6 +1769,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
 
     idx = 0
     curr_table_cols = None
+    curr_table_float = None
     while idx < len(raw_lines):
         line = raw_lines[idx]
         stripped = line.strip()
@@ -1774,6 +1780,10 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
             curr_table_cols = [int(x) for x in m_tcols.group(1).split(",") if x.strip().isdigit()]
             idx += 1
             continue
+        if parse_table_float(stripped):
+            curr_table_float = parse_table_float(stripped)
+            idx += 1
+            continue
         # Comments (AI notes, transcription markers) never reach the Word file
         if stripped.startswith("<!--"):
             idx += 1
@@ -1782,7 +1792,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
         # Check Markdown table
         if stripped.startswith("|") and stripped.endswith("|"):
             # Any active floating anchor hanging into a full-column table pushes the table down in Word
-            if float_rem_lines > 0:
+            if float_rem_lines > 0 and not curr_table_float:
                 total_lines += float_rem_lines
                 curr_section["lines"] += float_rem_lines
                 float_rem_lines = 0.0
@@ -1798,11 +1808,21 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                 idx += 1
 
             if table_rows:
-                col_widths = compute_table_col_widths(table_rows, curr_table_cols, preset, resolved_lang)
+                fl_w = curr_table_float[1] if curr_table_float else None
+                if fl_w:
+                    col_widths = (_fit_total(curr_table_cols, fl_w) if curr_table_cols
+                                  else optimize_table_col_widths(table_rows, preset, resolved_lang, total=fl_w))
+                else:
+                    col_widths = compute_table_col_widths(table_rows, curr_table_cols, preset, resolved_lang)
                 formula_count += sum(len(find_math_spans(c)) for r in table_rows for c in r)
                 t_lines = table_lines(table_rows, col_widths, preset, resolved_lang)
-                total_lines += t_lines
-                curr_section["lines"] += t_lines
+                if fl_w:
+                    # Floated: the next text wraps beside it; whatever height is not used by text is added later
+                    float_rem_lines = max(float_rem_lines, t_lines)
+                    float_width_ratio = (fl_w + TABLE_FLOAT_GAP_DXA) / float(COL_W_DXA) - FLOAT_WRAP_GAP_EMU / COL_W_EMU
+                else:
+                    total_lines += t_lines
+                    curr_section["lines"] += t_lines
                 if curr_table_cols:
                     # Widths fixed by a table-cols comment (e.g. copied from the rough Word file): say what better
                     # widths would save, so the agent can run table-fit
@@ -1812,6 +1832,7 @@ def estimate_markdown_lines(md_text: str, assets_base: Path, lang: str = "auto",
                         table_fit_savings.append({"table": total_tables, "section": curr_section["title"],
                                                   "lines_now": round(t_lines, 1), "lines_saved": round(saved, 1)})
             curr_table_cols = None
+            curr_table_float = None
             continue
 
         # Check section heading
@@ -2432,8 +2453,9 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
     # A tall formula sets its own exact line height ("at least" would give Cambria Math's ~2.2-line natural height)
     math_sp = math_spacing_dxa(txt, preset)
     spacing.set(f"{{{NS['w']}}}line", str(math_sp[0] if math_sp else preset["line_dxa"]))
-    if math_sp and math_sp[1]:
-        spacing.set(f"{{{NS['w']}}}after", str(math_sp[1]))
+    if math_sp and (math_sp[1] or in_table):
+        # In a table cell the row border sits right under the text, so a deep formula gets 1 pt more room
+        spacing.set(f"{{{NS['w']}}}after", str(math_sp[1] + (TABLE_MATH_PAD_DXA if in_table else 0)))
     # Never use lineRule="exact" on paragraphs containing <wp:inline> drawings, as Word clips inline images to 7pt!
     spacing.set(f"{{{NS['w']}}}lineRule", "auto" if inline_imgs else "exact")
     pPr.append(make_rPr(preset))
@@ -2461,6 +2483,15 @@ def build_paragraph_el(line: str, preset: dict, assets_base: Path, register_imag
     else:
         append_inline_runs(p, txt, preset, default_color=COLOR_BLACK, default_bold=False)
 
+    # A paragraph that holds nothing but a formula (typically a table cell) is laid out by Word as a *display*
+    # equation: full-size fractions, centred, taller than the inline formula the line height was measured for,
+    # so it overprints the row below. A zero-width space before it keeps Word in inline mode.
+    maths = [c for c in p if c.tag == f"{{{M_NS}}}oMath"]
+    has_text = any((t.text or "").strip() for t in p.iter(f"{{{NS['w']}}}t"))
+    if maths and not has_text:
+        zw = make_text_run("​", preset, COLOR_BLACK)
+        p.insert(list(p).index(maths[0]), zw)
+
     return p
 
 
@@ -2477,6 +2508,7 @@ def split_table_row(row_line: str) -> list:
 # Word's default cell padding (108 dxa = 0.19 cm each side) eats ~22% of a 960-dxa column, so short entries
 # such as "-1" wrap. build writes 30 dxa each side (<w:tblCellMar>); the line model uses the same number.
 TABLE_CELL_SIDE_DXA = 30
+TABLE_MATH_PAD_DXA = 20   # 1 pt below a tall formula in a table cell (the row border is right under it)
 TABLE_CELL_MARGIN_DXA = 2 * TABLE_CELL_SIDE_DXA   # left + right padding of every cell the builder writes
 TABLE_MIN_COL_DXA = 400        # narrowest column: about 4 characters of text after the padding
 # Body text is calibrated as characters / line, which already absorbs the space lost at the end of each wrapped
@@ -2485,18 +2517,39 @@ CELL_WRAP_GAIN = 1.04
 _WRAP_TOKEN_RE = re.compile(r"[一-鿿　-〿＀-￯]|[^\s一-鿿　-〿＀-￯]+")
 
 
+# Times New Roman advance widths (Adobe Times-Roman metrics, 1/1000 em) for ASCII. Table cells are narrow, so
+# "ill" vs "WWW" matters there: cells are measured with these widths, scaled by the average width of real table
+# text (0.4146 em per character over 41,681 characters of test and user drafts) so average text keeps its length.
+_TIMES_W = dict(zip(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~",
+    [250, 333, 408, 500, 500, 833, 778, 333, 333, 333, 500, 564, 250, 333, 250, 278] + [500] * 10
+    + [278, 278, 564, 564, 564, 444, 921, 722, 667, 667, 722, 611, 556, 722, 722, 333, 389, 722, 611, 889, 722, 722,
+       556, 722, 667, 556, 611, 722, 722, 944, 722, 722, 611, 333, 278, 333, 469, 500, 333, 444, 500, 444, 500, 444,
+       333, 500, 500, 278, 278, 500, 278, 778, 500, 500, 500, 500, 333, 389, 278, 500, 500, 722, 500, 500, 444, 480,
+       200, 480, 541]))
+_TIMES_AVG_EM = 0.4146
+_CJK_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]")
+
+
+def measured_char_len(text: str, lang: str) -> float:
+    """Like effective_char_len, but Latin text is measured with Times New Roman widths (for table cells)."""
+    cjk = len(_CJK_RE.findall(text))
+    latin = sum(_TIMES_W.get(ch, 500) for ch in text if not _CJK_RE.match(ch)) / 1000.0 / _TIMES_AVG_EM
+    return cjk * 1.0 + latin * (ZH_LATIN_WEIGHT if lang == "zh" else 1.0)
+
+
 def _cell_capacity(width_dxa: float, preset: dict) -> float:
     """Characters (CJK units for zh) that fit on one line of a cell `width_dxa` wide."""
     return max(1.0, preset["chars_per_full_line"] * CELL_WRAP_GAIN * (width_dxa - TABLE_CELL_MARGIN_DXA) / COL_W_DXA)
 
 
-def _wrapped_lines(text: str, capacity: float, lang: str) -> int:
+def _wrapped_lines(text: str, capacity: float, lang: str, measured: bool = False) -> int:
     """Lines one paragraph takes when wrapped word by word (CJK characters break anywhere; a word longer
-    than the line is broken, as Word does)."""
-    space = effective_char_len(" ", lang)
+    than the line is broken, as Word does). measured=True uses real font widths (table cells)."""
+    length = measured_char_len if measured else effective_char_len
+    space = length(" ", lang)
     lines, used = 1, 0.0
     for tok in _WRAP_TOKEN_RE.findall(text):
-        w = effective_char_len(tok, lang)
+        w = length(tok, lang)
         gap = space if used and not re.match(r"[一-鿿　-〿＀-￯]", tok) else 0.0
         if used + gap + w <= capacity:
             used += gap + w
@@ -2519,8 +2572,10 @@ def table_cell_lines(cell_md: str, width_dxa: float, preset: dict, lang: str) ->
     total = 0.0
     for part in (cell_md.split("<br>") if cell_md else [""]):
         clean = strip_md_formatting(part).strip()
-        printed = _wrapped_lines(clean, cap, lang) if clean else 1
+        printed = _wrapped_lines(clean, cap, lang, measured=True) if clean else 1
         total += printed + math_paragraph_extra_lines(part, printed, preset)
+        if math_spacing_dxa(part, preset):
+            total += TABLE_MATH_PAD_DXA / float(preset["line_dxa"])   # the builder's extra 1 pt under the formula
     return max(1.0, total)
 
 
@@ -2650,15 +2705,26 @@ def compute_table_col_widths(rows: list, explicit_cols: list = None, preset: dic
 
 
 def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_fn, explicit_cols: list = None,
-                   lang: str = "en"):
-    """Build a compact <w:tbl> element with TableGrid styling summing to 3840 dxa."""
+                   lang: str = "en", float_spec: tuple = None):
+    """Build a compact <w:tbl> element with TableGrid styling summing to 3840 dxa; with float_spec ('right'|'left',
+    width_dxa) a narrower table floats at that side and the following paragraphs wrap beside it."""
     tbl = ET.Element(f"{{{NS['w']}}}tbl")
     tblPr = ET.SubElement(tbl, f"{{{NS['w']}}}tblPr")
     tblStyle = ET.SubElement(tblPr, f"{{{NS['w']}}}tblStyle")
     tblStyle.set(f"{{{NS['w']}}}val", "TableGrid")
+    if float_spec:
+        side, _ = float_spec
+        ET.SubElement(tblPr, f"{{{NS['w']}}}tblpPr", {
+            f"{{{NS['w']}}}leftFromText": str(TABLE_FLOAT_GAP_DXA if side == "right" else 0),
+            f"{{{NS['w']}}}rightFromText": str(TABLE_FLOAT_GAP_DXA if side == "left" else 0),
+            f"{{{NS['w']}}}vertAnchor": "text", f"{{{NS['w']}}}horzAnchor": "text",
+            f"{{{NS['w']}}}tblpXSpec": side, f"{{{NS['w']}}}tblpY": "1"})
+        ET.SubElement(tblPr, f"{{{NS['w']}}}tblOverlap", {f"{{{NS['w']}}}val": "never"})
     tblW = ET.SubElement(tblPr, f"{{{NS['w']}}}tblW")
     tblW.set(f"{{{NS['w']}}}w", "0")
     tblW.set(f"{{{NS['w']}}}type", "auto")
+    # Fixed layout: Word keeps the computed column widths instead of re-balancing them by content
+    ET.SubElement(tblPr, f"{{{NS['w']}}}tblLayout", {f"{{{NS['w']}}}type": "fixed"})
     tblCellMar = ET.SubElement(tblPr, f"{{{NS['w']}}}tblCellMar")   # schema order: before tblLook
     for side, width in (("top", 0), ("left", TABLE_CELL_SIDE_DXA), ("bottom", 0), ("right", TABLE_CELL_SIDE_DXA)):
         ET.SubElement(tblCellMar, f"{{{NS['w']}}}{side}", {f"{{{NS['w']}}}w": str(width), f"{{{NS['w']}}}type": "dxa"})
@@ -2672,7 +2738,11 @@ def build_table_el(rows: list, preset: dict, assets_base: Path, register_image_f
         f"{{{NS['w']}}}noVBand": "1",
     })
 
-    col_widths = compute_table_col_widths(rows, explicit_cols, preset, lang)
+    if float_spec:
+        fw = float_spec[1]
+        col_widths = _fit_total(explicit_cols, fw) if explicit_cols else optimize_table_col_widths(rows, preset, lang, total=fw)
+    else:
+        col_widths = compute_table_col_widths(rows, explicit_cols, preset, lang)
     tblGrid = ET.SubElement(tbl, f"{{{NS['w']}}}tblGrid")
     for cw in col_widths:
         gc = ET.SubElement(tblGrid, f"{{{NS['w']}}}gridCol")
@@ -2775,6 +2845,7 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
     raw_lines = resolve_draft_layout_lines(md_text.splitlines(), assets_base, preset, resolved_lang)
     idx = 0
     curr_table_cols = None
+    curr_table_float = None
     while idx < len(raw_lines):
         line = raw_lines[idx]
         stripped = line.strip()
@@ -2782,6 +2853,10 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
         m_tcols = re.match(r"<!--\s*table-cols:\s*([0-9,]+)\s*-->", stripped)
         if m_tcols:
             curr_table_cols = [int(x) for x in m_tcols.group(1).split(",") if x.strip().isdigit()]
+            idx += 1
+            continue
+        if parse_table_float(stripped):
+            curr_table_float = parse_table_float(stripped)
             idx += 1
             continue
 
@@ -2799,8 +2874,9 @@ def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_doc
                 idx += 1
             if table_rows:
                 body.append(build_table_el(table_rows, preset, assets_base, register_image, curr_table_cols,
-                                           resolved_lang))
+                                           resolved_lang, float_spec=curr_table_float))
             curr_table_cols = None
+            curr_table_float = None
             continue
 
         body.append(build_paragraph_el(line, preset, assets_base, register_image))
@@ -2926,7 +3002,16 @@ on run argv
                     if (compute statistics d statistic statistic pages) = p1 then exit repeat
                 end repeat
                 set e to end of content of text object of d
-                set r to create range d start (e - 1) end e
+                -- Step back over paragraph marks, end-of-cell/row marks and spaces: a sheet that ends in a table
+                -- ends with an empty paragraph whose position says nothing about where the printed text stops
+                set k to e
+                repeat 400 times
+                    if k < 2 then exit repeat
+                    set ch to content of (create range d start (k - 1) end k)
+                    if ch is not in {return, linefeed, space, tab, (ASCII character 7), (ASCII character 13), ""} then exit repeat
+                    set k to k - 1
+                end repeat
+                set r to create range d start (k - 1) end k
                 set lastPage to get range information r information type active end page number
                 set h to get range information r information type horizontal position relative to page
                 set v to get range information r information type vertical position relative to page
@@ -2946,6 +3031,73 @@ on run argv
     return (n as text) & "," & (lastPage as text) & "," & (h as text) & "," & (v as text)
 end run
 """
+
+
+_WORD_PDF_SCRIPT = """
+on run argv
+    set docPath to item 1 of argv
+    set pdfPath to item 2 of argv
+    set quitAfter to (item 3 of argv) is "1"
+    set docName to item 4 of argv
+    set d to missing value
+    with timeout of 300 seconds
+        tell application "Microsoft Word"
+            try
+                open POSIX file docPath
+                repeat 120 times
+                    try
+                        set d to document docName
+                        exit repeat
+                    end try
+                    delay 0.5
+                end repeat
+                if d is missing value then error "document did not open"
+                save as d file name pdfPath file format format PDF
+                close document docName saving no
+                if quitAfter then quit saving no
+            on error errMsg
+                try
+                    if d is not missing value then close document docName saving no
+                end try
+                if quitAfter then quit saving no
+                error errMsg
+            end try
+        end tell
+    end timeout
+end run
+"""
+
+
+def export_pdf(docx_path: Path, out_pdf: Path) -> dict:
+    """Export a .docx to PDF exactly as Microsoft Word lays it out (macOS + Word). Works on a copy inside Word's
+    sandbox folder (no file-access prompt); the PDF bytes are copied out, so no sandbox attributes follow it."""
+    if sys.platform != "darwin" or not WORD_APP_PATH.exists() or not shutil.which("osascript"):
+        return {"exported": False, "reason": "Microsoft Word for macOS not available"}
+    import subprocess
+    sandbox_parent = WORD_SANDBOX_TMP if WORD_SANDBOX_TMP.is_dir() else None
+    tmp_dir = Path(tempfile.mkdtemp(prefix="jist_pdf_", dir=sandbox_parent))
+    try:
+        tmp_docx = tmp_dir / f"jist_export_{int(time.time() * 1000)}.docx"
+        tmp_pdf = tmp_docx.with_suffix(".pdf")
+        tmp_docx.write_bytes(Path(docx_path).read_bytes())
+        started_here = not _word_is_running()
+        if started_here:
+            subprocess.run(["open", "-g", "-j", "-a", str(WORD_APP_PATH)], capture_output=True, timeout=60)
+            for _ in range(60):
+                if _word_is_running():
+                    break
+                time.sleep(0.5)
+        proc = subprocess.run(["osascript", "-e", _WORD_PDF_SCRIPT, str(tmp_docx), str(tmp_pdf),
+                               "1" if started_here else "0", tmp_docx.name], capture_output=True, text=True, timeout=360)
+        if proc.returncode != 0 or not tmp_pdf.exists():
+            return {"exported": False, "reason": f"Word export failed: {proc.stderr.strip()[:300]}"}
+        out_pdf = Path(out_pdf)
+        out_pdf.write_bytes(tmp_pdf.read_bytes())
+        return {"exported": True, "pdf": str(out_pdf.resolve())}
+    except subprocess.TimeoutExpired:
+        return {"exported": False, "reason": "Microsoft Word did not respond within 360 s"}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def render_page_fit(docx_path: Path, target_pages: int = 1) -> dict:
@@ -3353,7 +3505,8 @@ def verify_docx(docx_path: Path, expected_pages: int = 1, expected_images: int =
     table_widths_ok = True
     for tbl in tables:
         gcols = [int(c.attrib.get(f"{{{NS['w']}}}w", "0")) for c in tbl.findall("w:tblGrid/w:gridCol", NS)]
-        if gcols and abs(sum(gcols) - TABLE_TOTAL_W_DXA) > 20:
+        floated = tbl.find("w:tblPr/w:tblpPr", NS) is not None
+        if gcols and (sum(gcols) > TABLE_TOTAL_W_DXA + 20 if floated else abs(sum(gcols) - TABLE_TOTAL_W_DXA) > 20):
             table_widths_ok = False
 
     # Extract temporary markdown in system temp dir to run physics line-fit model without touching input folder
@@ -4169,6 +4322,18 @@ def word_paragraph_positions(docx_path: Path) -> dict:
     return {"paragraphs": paras}
 
 
+def _docx_ends_with_table(docx_path: Path) -> bool:
+    """True when the body ends with a table (bare, or followed only by an empty paragraph): Word then has one more paragraph than the draft."""
+    with zipfile.ZipFile(docx_path) as z:
+        body = ET.fromstring(z.read("word/document.xml")).find("w:body", NS)
+    blocks = [c for c in body if c.tag in (f"{{{NS['w']}}}p", f"{{{NS['w']}}}tbl")]
+    if blocks and blocks[-1].tag == f"{{{NS['w']}}}tbl":
+        return True   # Word adds the closing paragraph itself when it opens the file
+    if len(blocks) < 2 or blocks[-1].tag != f"{{{NS['w']}}}p" or blocks[-2].tag != f"{{{NS['w']}}}tbl":
+        return False
+    return not "".join(t.text or "" for t in blocks[-1].iter(f"{{{NS['w']}}}t")).strip()
+
+
 def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: str = "auto", pages: int = 1,
                rounds: int = 5, min_gap_lines: float = 1.5) -> dict:
     """Fill blank space at the bottom of columns, using Word's real layout (macOS + Word only).
@@ -4210,6 +4375,9 @@ def column_fit(draft_path: Path, out_docx: Path, template: Path = None, lang: st
         md = draft_path.read_text(encoding="utf-8")
         resolved = [ln for ln in resolve_draft_layout_lines(md.splitlines(), assets_base, preset, resolved_lang)
                     if kind(ln) not in ("skip", "table")]
+        if len(word_paras) == len(resolved) + 1 and _docx_ends_with_table(out_docx):
+            # Word needs a paragraph after a table that ends the document; it has no draft line
+            word_paras = word_paras[:-1]
         if len(resolved) != len(word_paras):
             return {"applied": bool(moves), "moves": moves, "build": res,
                     "error": f"paragraph count differs (draft {len(resolved)}, Word {len(word_paras)}); stopped"}
@@ -4750,6 +4918,19 @@ def redraw_check(draft_path: Path, redraws: list, lang: str = "auto", pages: int
             "review_page": review, "readable_floor_pt": floor, "lines_before": base_total,
             "lines_after_confirmed_redraws": combined_total, "total_lines_saved": round(base_total - combined_total, 2),
             "redraws": results}
+
+
+TABLE_FLOAT_RE = re.compile(r"<!--\s*table-float:\s*(left|right)\s+(\d+)\s*-->")
+TABLE_FLOAT_GAP_DXA = 113          # text keeps ~2 mm away from a floated table
+TABLE_FLOAT_MAX_SHARE = 0.55       # table-fit suggests floating a table that needs at most 55% of the column
+
+
+def parse_table_float(line: str):
+    """('right'|'left', width_dxa) from a <!-- table-float: right 1960 --> comment, else None."""
+    m = TABLE_FLOAT_RE.match(line.strip())
+    if not m:
+        return None
+    return m.group(1), max(800, min(TABLE_TOTAL_W_DXA - 600, int(m.group(2))))
 
 
 _TAG_RE = re.compile(r"(!\[[^\]]*\]\()([^)#]+)(?:#([^)]+))?\)")
@@ -5517,7 +5698,18 @@ def table_fit(draft_path: Path, apply: bool = False, only: list = None, lang: st
             now_l, best_l = table_lines(rows, now_w, preset, resolved_lang), table_lines(rows, best_w, preset, resolved_lang)
             if best_l >= now_l:
                 best_w, best_l = now_w, now_l
+            float_hint = None
+            if len(rows) >= 2 and not (start and parse_table_float(lines[start - 1])):
+                for w in range(int(TABLE_TOTAL_W_DXA * 0.30) // 40 * 40, int(TABLE_TOTAL_W_DXA * TABLE_FLOAT_MAX_SHARE) + 1, 40):
+                    if table_lines(rows, optimize_table_col_widths(rows, preset, resolved_lang, total=w),
+                                   preset, resolved_lang) <= best_l + 0.01:
+                        float_hint = {"width_dxa": w, "share_of_column": round(w / TABLE_TOTAL_W_DXA, 2),
+                                      "comment": f"<!-- table-float: right {w} -->",
+                                      "why": "the table keeps its line count at this width, so the next text "
+                                             "of the same section can wrap beside it (put the table before that text)"}
+                        break
             tables.append({"table": n, "line": start + 1, "section": heading, "rows": len(rows),
+                           "float_hint": float_hint,
                            "first_row": " | ".join(strip_md_formatting(c) for c in rows[0])[:80] if rows else "",
                            "widths_now": now_w, "lines_now": round(now_l, 1), "widths_best": best_w,
                            "lines_best": round(best_l, 1), "lines_saved": round(now_l - best_l, 1),
@@ -5844,6 +6036,10 @@ def main():
     p_rs.add_argument("--dry-run", action="store_true", help="Report only, write nothing")
 
     # 8. render (Word ground-truth page measurement only)
+    p_pdf = sub.add_parser("export-pdf", help="Export a .docx to PDF through Microsoft Word (macOS), for checking the real layout")
+    p_pdf.add_argument("docx", type=Path)
+    p_pdf.add_argument("-o", "--out-pdf", type=Path, default=None, help="Output PDF (default: next to the .docx)")
+
     p_ren = sub.add_parser("render", help="Measure real page count and fill of a .docx in Microsoft Word (macOS)")
     p_ren.add_argument("docx", type=Path, help="Path to .docx")
     p_ren.add_argument("--pages", type=int, default=1)
@@ -6116,6 +6312,11 @@ def main():
         box = [int(v) for v in args.box.split(",")] if args.box else None
         res = locate(args.draft, line=args.line, text=args.text, image=args.image, box=box)
         print(json.dumps(res, indent=2, ensure_ascii=False))
+    elif args.cmd == "export-pdf":
+        res = export_pdf(args.docx, args.out_pdf or args.docx.with_suffix(".pdf"))
+        print(json.dumps(res, indent=2))
+        if not res["exported"]:
+            sys.exit(1)
     elif args.cmd == "render":
         res = render_page_fit(args.docx, args.pages)
         print(json.dumps(res, indent=2))

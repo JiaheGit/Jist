@@ -60,6 +60,7 @@ The line model is accurate to about ±0.025 pages against real Word layout; `ver
 - Formula height: plain symbols and simple sub/superscripts fit the normal exact line. A paragraph with a taller formula (stacked fraction, root over a fraction, cases, matrix) gets an exact line height sized to its tallest formula plus "space after" for the part below the baseline, so nothing is clipped or overprinted (checked in Word PDF output). That height applies to every printed line of the paragraph, so put a tall formula in a short paragraph. `estimate` counts it (within ~0.02 pages of Word on a formula-heavy test sheet). Never use an "at least" line for math: Word then gives every such line ~2.2 lines. `a/b` keeps a fraction on one line.
 - Comment lines (`<!-- … -->`) never print and count zero lines.
 - Tables: `| a | b |` rows with a `| --- |` separator; write `\|` for a literal pipe in a cell. `<!-- table-cols: 1100,2740 -->` above a table sets column widths (they must sum to 3840).
+- Narrow tables can float: `<!-- table-float: right 1960 -->` above a table makes it 1960 dxa wide at the right side, and the next text of the same section wraps beside it. `table-fit` suggests it (`float_hint`) when a table keeps its line count at ≤ 55% of the column; put the floated table *before* the paragraphs that should wrap beside it.
 
 ---
 
