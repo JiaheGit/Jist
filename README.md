@@ -25,7 +25,7 @@ The name has two halves. *Gist* is the essence of a thing. **芥子** (jièzǐ) 
 <tr>
   <td align="center" width="33%"><img src="assets/showcase/card-05.jpg" alt="Drawings"><br><b>Drawings</b><br><sub>your sketch → a clean figure</sub></td>
   <td align="center" width="33%"><img src="assets/showcase/card-06.jpg" alt="Print"><br><b>Print</b><br><sub>colour or mono, still clear</sub></td>
-  <td align="center" width="33%"><img src="assets/showcase/card-07.jpg" alt="Real use"><br><b>Real use</b><br><sub>built for my own finals</sub></td>
+  <td align="center" width="33%"><img src="assets/showcase/card-07.jpg" alt="In practice"><br><b>In practice</b><br><sub>dense, yet readable</sub></td>
 </tr>
 </table>
 
