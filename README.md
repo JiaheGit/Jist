@@ -138,4 +138,8 @@ So I wanted to keep the learning and drop the suffering. Jist leaves every conte
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE)
+[PolyForm Noncommercial 1.0.0](LICENSE). Copyright (c) 2026 Jiahe.
+
+- **Free for any non-commercial use:** personal study, students, schools, research. You may change Jist and share it (changed or not), as long as the licence and the copyright line go with it.
+- **Not for sale:** selling Jist, or using it in a paid product or service, needs my permission. Open an issue to ask.
+- **No warranty:** Jist comes as is.

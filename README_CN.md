@@ -138,4 +138,8 @@ codex plugin add jist@jist
 
 ## 许可证
 
-[PolyForm Noncommercial 1.0.0](LICENSE)
+[PolyForm Noncommercial 1.0.0](LICENSE)，版权所有 (c) 2026 Jiahe。
+
+- **非商业用途免费：**个人学习、学生、学校、科研都可以用。可以修改 Jist，也可以分享（改过的或原版都行），但要附上许可证和版权声明。
+- **不得售卖：**出售 Jist，或把它用在收费的产品或服务里，需要先征得我的同意，可以提 Issue 联系我。
+- **不提供任何担保：**Jist 按现状提供。
