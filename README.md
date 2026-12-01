@@ -71,6 +71,17 @@ codex plugin add jist@jist
 
 ## Use
 
+**What you give it** (any mix, in any state):
+- a rough Word draft (`.docx`), even an unformatted one
+- notes in Markdown or plain text
+- a folder of screenshots: slides, textbook pages, past papers
+- photos of handwritten formulas and sketches
+- LaTeX pasted from an AI chat
+- extra text, pictures or edits typed in the chat
+- a finished sheet that only needs its highlighting fixed
+
+**What you get back:** one `.docx` cheat sheet, built to the page count you choose.
+
 Just talk to your agent; no slash command needed:
 
 - "Make a 1-page cheat sheet from `Stats_review.docx`."
