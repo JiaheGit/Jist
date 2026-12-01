@@ -2799,10 +2799,32 @@ def _add_image_content_types(ct_xml: bytes, used_exts: set) -> bytes:
     return text.replace("</Types>", additions + "</Types>").encode("utf-8") if additions else ct_xml
 
 
+_TEMPLATE_CACHE = {}
+
+
+def resolve_template(template_path: Path) -> Path:
+    """Return a .docx path for the template. The bundled template is stored as text (assets/template.json:
+    part name -> XML) because some skill stores (e.g. RED SkillHub) refuse binary .docx files; it is zipped
+    into a temporary .docx once per run. A .docx passed with --template is used as it is."""
+    template_path = Path(template_path)
+    if template_path.suffix.lower() != ".json":
+        return template_path
+    key = str(template_path.resolve())
+    if key not in _TEMPLATE_CACHE or not _TEMPLATE_CACHE[key].exists():
+        parts = json.loads(template_path.read_text(encoding="utf-8"))["parts"]
+        out = Path(tempfile.mkdtemp(prefix="jist-template-")) / "template.docx"
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            for name, xml in parts.items():
+                z.writestr(name, xml.encode("utf-8"))
+        _TEMPLATE_CACHE[key] = out
+    return _TEMPLATE_CACHE[key]
+
+
 def compile_draft_to_docx(draft_path: Path, output_docx_path: Path, template_docx_path: Path, lang: str = "auto", target_pages: int = 1) -> dict:
     """Compile draft.md + assets/ into a 4-column A4 Landscape .docx file."""
     # Build compiles the draft exactly as the user approved it; style normalization only happens in
     # estimate/condense, where its effect is reported, never silently at build time.
+    template_docx_path = resolve_template(template_docx_path)
     md_text = draft_path.read_text(encoding="utf-8")
     resolved_lang = detect_language(md_text, lang)
     preset = PRESETS[resolved_lang]
@@ -5967,7 +5989,7 @@ def locate(draft_path: Path, line: int = None, text: str = None, image: str = No
 # CLI Entrypoint
 # ============================================================================
 
-DEFAULT_TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "template.docx"
+DEFAULT_TEMPLATE = Path(__file__).resolve().parent.parent / "assets" / "template.json"
 
 
 def main():
@@ -6010,7 +6032,7 @@ def main():
     p_bld = sub.add_parser("build", help="Compile draft.md + assets/ into 4-column A4 Landscape .docx")
     p_bld.add_argument("draft", type=Path, help="Input draft.md")
     p_bld.add_argument("-o", "--out-docx", type=Path, required=True, help="Output .docx file path")
-    p_bld.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Reference .docx for base styles")
+    p_bld.add_argument("--template", type=Path, default=DEFAULT_TEMPLATE, help="Reference .docx (or the bundled template.json) for base styles")
     p_bld.add_argument("--lang", choices=["auto", "en", "zh"], default="auto")
     p_bld.add_argument("--pages", type=int, default=1)
     p_bld.add_argument("--style", type=Path, default=None,
