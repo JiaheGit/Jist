@@ -71,14 +71,15 @@ codex plugin add jist@jist
 
 ## Use
 
-**What you give it** (any mix, in any state):
-- a rough Word draft (`.docx`), even an unformatted one
-- notes in Markdown or plain text
-- a folder of screenshots: slides, textbook pages, past papers
-- photos of handwritten formulas and sketches
-- LaTeX pasted from an AI chat
-- extra text, pictures or edits typed in the chat
-- a finished sheet that only needs its highlighting fixed
+**What you give it.** Jist is built for three kinds of input:
+
+| Input | Example | What Jist does with it |
+| :--- | :--- | :--- |
+| **1. A rough Word draft** | `Stats_review.docx`: your notes, unformatted, with pictures and equations | Reads the text, headings, pictures (with their positions) and equations; a line you type as `# …` or `## …` is read as a note to the AI |
+| **2. Text notes + a folder of pictures** | `notes.md` plus `slides/`: screenshots of slides, textbook pages, photos of handwritten formulas or sketches | Looks at every picture and places it next to the passage it belongs to |
+| **3. Additions in the chat** | "Add this formula under *Regression*", a pasted photo, LaTeX from an AI chat | Adds it to the right section of the sheet you are working on |
+
+Already have a finished sheet? Jist can also just fix its highlighting.
 
 **What you get back:** one `.docx` cheat sheet, built to the page count you choose.
 
