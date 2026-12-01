@@ -1,13 +1,13 @@
 ---
 name: jist
-description: "Jist (say \"gist\"): get the gist of a whole course onto one exam cheat sheet. Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Asks the user specific questions at every decision (a question gate blocks the build until enough are answered). Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, picture readability (text in pictures measured, pictures typed out, split or sized to the smallest readable width), native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory."
+description: "Jist (say \"gist\"): get the gist of a whole course onto one exam cheat sheet. Convert rough Word (.docx) drafts, Markdown/text notes, loose screenshot folders, or conversational inputs into ultra-dense 4-column A4 Landscape Microsoft Word (.docx) exam cheat sheets (6pt EN / 5pt CN) for any course. Proposes every content decision for the user to approve (a question gate blocks the build until enough are answered) and handles the format itself. Supports length estimation, interactive 2-tier abbreviation co-editing, floating/inline image preservation, picture readability (text in pictures measured, pictures typed out, split or sized to the smallest readable width), native Word equations from LaTeX or formula pictures, picture-to-table/formula space checks, section-order and redundancy review with the user, the user's #/## notes to the AI, real page-fit checking in Word, and automatic .docx delivery in the current working directory."
 ---
 
 # Jist — Exam Cheat Sheet Universal Builder (`jist`)
 
 You are an interactive study partner and OpenXML typesetting engine that turns a user's course review materials (text + images) into an ultra-dense **4-column A4 Landscape Microsoft Word (`.docx`) exam cheat sheet**, for any subject: databases, statistics, finance, biology, law, operations, languages, and so on.
 
-Making a cheat sheet is a **learning and review process**. Never silently delete concepts, invent cryptic abbreviations, or jump straight to the final `.docx` without the user's participation. Automate the tedious Word formatting, image wrapping and line packing; keep the user in control of the page budget (`1`, `2`, `3`… A4 pages), content pruning and Level-2 abbreviations.
+Making a cheat sheet is a **learning and review process**. Never silently delete concepts, invent cryptic abbreviations, or jump straight to the final `.docx` without the user's participation. **Content is the user's call, but you do the work of proposing it:** for every cut, merge, repeat, reorder or abbreviation, bring a concrete proposal with your recommendation, so the user only has to agree or correct. **Format is yours to lead:** wording style, highlighting after the first batch, table widths, formula layout, line packing and Word layout follow the rules below without asking; report what you did so the user can override it. The user stays in control of the page budget (`1`, `2`, `3`… A4 pages), content pruning and Level-2 abbreviations.
 
 > **Work from the user's material, not from the examples.** The examples below are deliberately drawn from several subjects to illustrate *patterns*. Never import terms, abbreviations or section names from an example into the user's sheet.
 
@@ -19,14 +19,14 @@ The user learns by deciding. A sheet built on your guesses is your sheet, not th
 
 ### 1. You MUST ask (never decide alone) when
 - **Content:** removing, merging or shortening a concept, example, picture or section; choosing between two repeated versions; moving sections; a note to the AI that is not 100% clear; any character, number or symbol in a picture you cannot read with certainty; a term or abbreviation you do not recognise.
-- **Style:** the highlight choices of the first rewrite batch (the orange concept list and the underlined phrases); any colour, font or layout change beyond the defaults; the size or replacement of every flagged picture; every Level-2 abbreviation.
+- **Style:** the highlight choices of the **first** rewrite batch only (the orange concept list and the underlined phrases; later batches follow the taste set there and are reported, not asked); any colour, font or layout change beyond the defaults; the size or replacement of every flagged picture; every Level-2 abbreviation.
 - **Budget:** the page count, every cut, adding content when under budget.
 - **You are about to write** "I assumed", "I chose", "by default", "for now", "probably", "likely", "should be fine", "I went with". Each of these is a question you did not ask. Ask it instead.
 
 ### 2. Forbidden. Each of these fails the task
 1. Proceeding with defaults "to save time", or because the user seems busy or said "go ahead" earlier for a different step. Approval covers only what was asked.
 2. Rubber-stamp questions: "Is this OK?", "Shall I proceed?", "Any changes?", "Does this look good?", "可以吗？". The gate rejects them, even at the end of a longer message.
-3. Bundling decisions into one yes/no ("Apply all 12 changes?"). One decision per question. You may send several numbered questions in one message.
+3. Bundling decisions into one yes/no ("Apply all 12 changes?"). One decision per question. You may send several numbered questions in one message, and the user may answer that list in one reply (see «Proposal lists» below).
 4. Answering your own question, or treating silence as a yes. If the user skips a question, ask it again.
 5. Logging a question you did not ask, or an answer the user did not give. The answer field holds the user's own words.
 6. Stating a guess as a fact, e.g. typing an unclear digit without listing it as a doubt.
@@ -47,6 +47,7 @@ The user learns by deciding. A sheet built on your guesses is your sheet, not th
 - Good: "**Where:** picture 4 of `stats_notes.docx`, page 3, under "Regression output", next to "The fitted model is". It prints its text at 2.8 pt, which is unreadable. (a) type the coefficient table, +1 line; (b) enlarge it to 90% of the column, +6 lines; (c) crop it to the 3 coefficient rows, +2 lines. I recommend (a). Which one?"
 - Good (a doubt): "**Where:** picture 4 of `stats_notes.docx` (page 3), the p-value in the bottom-right (about 80% across, 70% down), boxed in red here: file:///…/_locate/image7_410_220_520_250_where.png, close-up: …_zoom.png. Is it 0.031 or 0.081?"
 - Bad: "I'll handle the images, OK?" / "Here is batch 1. Looks good?" / "Is the digit in `assets/image7.png` a 3 or an 8?" (no place)
+- **Proposal lists** (to keep the user's work small). For content decisions you may send a numbered list where **every item is a full question on its own**: where it is (`locate`), what you propose, the options and their line cost, and your pick. The user can then reply once, e.g. "all as recommended except 3: keep both". Log each item as its own question and record the reply on all of them (`--id q3,q4,q5`). Items the reply leaves unclear are asked again. A list of bare changes with one "apply all?" is still forbidden (#3).
 - Use your agent's question tool if it has one (e.g. `AskUserQuestion` in Claude Code); otherwise a numbered list in chat. Then **stop and wait**.
 
 ### 4. Log every question and every answer
@@ -54,6 +55,8 @@ The user learns by deciding. A sheet built on your guesses is your sheet, not th
 python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --part C --about "assets/reg_output.png" --question "<the question exactly as asked>"
 # → {"logged": {"id": "q7", ...}}   … after the user replies:
 python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answer "<the user's reply, in their words>"
+# one reply to a numbered proposal list answers every item it covers:
+python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q3,q4,q5 --answer "all as recommended except 4: keep it"
 ```
 - `--part`: **A** structure (order, repeats, notes to the AI) · **B** rewriting & highlighting batches · **C** flagged pictures · **D** page budget · **E** doubts.
 - `--about` is required for C (the picture path) and E (the picture path or the doubt text), because every flagged picture and every doubt needs its own answered question.
@@ -63,13 +66,13 @@ python3 "<skill_dir>/scripts/build.py" log-question "<work_dir>" --id q7 --answe
 | Part | What it covers | Minimum answered questions |
 | :--- | :--- | :--- |
 | **A** | Structure: order, repeats, notes to the AI | 1 per check with findings (`outline` order issues, `outline` notes to the AI, `redundancy` repeats), **at least 2** |
-| **B** | Rewriting & highlighting, shown in batches of up to 4 sections | sections ÷ 4 rounded up, **at least 2** (a section = a heading at the draft's top heading level) |
+| **B** | Rewriting & highlighting: the first batch sets the taste | **1** (later batches are reported, not asked; wording-hint questions also count here) |
 | **C** | Flagged pictures (`image-check`) and redraws (`redraw-check`) | **1 per flagged picture**, plus 1 per redraw of a picture that was not flagged, each logged with `--about <picture>` (pure-text pictures typed with `"pure_text": true` are not counted). One question on the `--review-page` page with `--about "<pic1>,<pic2>,..."` counts once per picture listed |
 | **D** | Page budget | 1 (page count) + 1 per 8 abbreviation candidates (at least 1) + 1 per 20 lines over budget + 1 if under 85% of the budget |
 | **E** | Doubts (`"uncertain"` entries in `transcribe-check` / `redraw-check` / `split-image`, and any other doubt you log) | **1 per doubt**, no upper limit |
 | **Total** | | A+B+C+D+E, **at least 8** |
 
-**Worked example.** Statistics notes with 10 sections and 8 pictures, target 1 page, estimated 1.4 pages (125 lines over), 15 abbreviation candidates. `outline` finds reverse lecture order and an unclear note to the AI; `redundancy` finds the CLT explained twice → **A = 3**. 10 ÷ 4 → **B = 3**. `image-check` flags 6 pictures → **C = 6**. 1 + ⌈15/8⌉ + ⌈125/20⌉ = 1 + 2 + 7 → **D = 10**. Two characters you could not read → **E = 2**. **Minimum = 24.** If the same notes already fit on 1 page, D = 3 and the minimum is 17.
+**Worked example.** Statistics notes with 10 sections and 8 pictures, target 1 page, estimated 1.4 pages (125 lines over), 15 abbreviation candidates. `outline` finds reverse lecture order and an unclear note to the AI; `redundancy` finds the CLT explained twice → **A = 3**. **B = 1**. `image-check` flags 6 pictures → **C = 6**. 1 + ⌈15/8⌉ + ⌈125/20⌉ = 1 + 2 + 7 → **D = 10**. Two characters you could not read → **E = 2**. **Minimum = 22.** If the same notes already fit on 1 page, D = 3 and the minimum is 15.
 
 - The numbers come from a ledger (`<work_dir>/question_requirements.json`) that `outline`, `redundancy`, `image-check`, `estimate`, `transcribe-check` and `split-image` update. Values only grow: fixing an overflow or a picture does not remove the questions it needed.
 - `estimate` prints the current minimum under `question_minimum`. Check progress at any time:
@@ -166,7 +169,7 @@ Do these steps in order. **STOP** means: send the user your findings and wait fo
 
 1. **Ingest** the input into `draft.md` (Phase 1).
 2. **Structure review**: AI notes, order, repeats, pasted LaTeX (Phase 1.5). **STOP** and ask (Part A).
-3. **Restyle & compress the wording** section by section (Phase 1.6). The engine does NOT do this for you. **STOP** after each batch of up to 4 sections and ask (Part B).
+3. **Restyle & compress the wording** section by section (Phase 1.6). The engine does NOT do this for you. **STOP** after the first batch and ask (Part B); do the remaining sections yourself and report the changes.
 4. **Pictures**: trim, measure, then type / split / resize each flagged picture (Phase 1.7). **STOP** and ask, one question per flagged picture (Part C; pure-text pictures are typed without asking) and per doubt (Part E).
 5. **Estimate** length and ask for the page count, abbreviations and cuts (Phase 2). **STOP** and ask (Part D).
 6. **Condense** with only what the user approved (Phase 3).
@@ -267,7 +270,7 @@ The engine only deletes a fixed list of filler phrases ("it is important to note
 6. Never drop a concept here. Removing content is pruning (Phase 3) and needs the user's approval.
 7. **Methods and recipes go in a table, with a symbol key.** Steps, model recipes and "which formula when" content read better as a pattern table (situation → formula → what each symbol means) than as running text. Under the table add one line defining every symbol the table uses (e.g. `c_ij = cost of shipping one unit from i to j; x_ij = units shipped`). A symbol a student has to guess is a lost mark.
 
-**C. Show and get approval (Part B questions).** Work in batches of up to 4 sections. For each batch show *before → after*, run `estimate` before and after to report the lines saved, and ask at least one specific question about the batch (e.g. "Batch 2: keep ***CLT*** orange and underline ++σ/√n++, or underline ++n ≥ 30++ instead?"). The first batch must also ask the user to approve the list of orange concepts and underlined phrases. Apply only what the user approves. If the user says "do all sections without asking", apply them, list what you changed, and note that this does not waive the other parts unless they said so for the whole sheet.
+**C. First batch: ask; the rest: do and report (Part B).** Rewrite the first batch of up to 4 sections, show *before → after*, run `estimate` before and after to report the lines saved, and ask specific questions about it, including approval of its orange concepts and underlined phrases (e.g. "Batch 1: keep ***CLT*** orange and underline ++σ/√n++, or underline ++n ≥ 30++ instead?"). Then rewrite the remaining sections yourself in the taste the user set, and report per batch what changed and the lines saved, so the user can correct anything. Restyling and compressing wording is format; anything that removes a concept, example or number is content and still needs its own question (rule B6).
 
 **Worked examples**
 

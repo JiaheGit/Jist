@@ -109,7 +109,7 @@ Put image tags at the start of the paragraph they belong to.
 | `transcribe-check draft.md --swaps-json s.json [--apply]` | Typed vs. picture (vs. readable picture if unreadable) | `draft.pre-transcribe.md` |
 | `redraw-check draft.md --redraws-json r.json [--apply]` | Hand-drawn sketch vs. clean redraw: printed label pt, lines; applies only `"confirmed"` redraws | `_review/redraws.html`, `draft.pre-redraw.md` |
 | `split-image draft.md --spec-json sp.json [--apply]` | Drawing pieces stay pictures, title/caption pieces become typed | `assets/<name>__partN.png`, `draft.pre-split.md` |
-| `log-question <work_dir> --part A-E --question "…" [--about x]` / `--id qN --answer "…"` | Records a question and the user's reply | `questions.json` |
+| `log-question <work_dir> --part A-E --question "…" [--about x]` / `--id qN[,qM…] --answer "…"` | Records a question and the user's reply | `questions.json` |
 | `question-gate draft.md` | Answered vs. minimum per part; `build` runs it and refuses (exit 2) when short | — |
 | `table-fit draft.md [--apply] [--only N]` | Fewest-lines column widths per table (`lines_now` → `lines_best`) + `wording_hints` (cells a few characters over a line) | `<!-- table-cols -->` comments, `draft.pre-table-fit.md` |
 | `locate draft.md --text "…" \| --line N \| --image a.png [--box l,t,r,b]` | Where it is in the user's own file (page, heading, Cmd+F phrase, table row, picture number / original screenshot name, region); put its `say` first in every question | `_locate/<pic>_<box>_where.png` + `_zoom.png` |
@@ -130,7 +130,7 @@ Put image tags at the start of the paragraph they belong to.
 | Question part | Minimum answered questions |
 | :--- | :--- |
 | A structure | 1 per check with findings, ≥ 2 |
-| B rewriting batches | ⌈sections ÷ 4⌉, ≥ 2 |
+| B rewriting & highlighting | 1 (first batch; later batches reported, not asked) |
 | C pictures | 1 per flagged picture and 1 per redraw (`--about <picture>`) |
 | D page budget | 1 + ⌈abbreviation candidates ÷ 8⌉ (≥ 1) + ⌈lines over ÷ 20⌉ + 1 if under 85% |
 | E doubts | 1 per doubt (`--about`) |

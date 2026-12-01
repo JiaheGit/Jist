@@ -12,7 +12,7 @@
 
 The name has two halves. *Gist* is the essence of a thing. **芥子** (jièzǐ) is a mustard seed: in the Chinese saying 芥子纳须弥, a single mustard seed holds a whole mountain. That is the job: the gist of a whole course, inside one small page.
 
-**You decide what goes on your cheat sheet. Jist does the boring part.** It works only from your own notes, and it asks you before anything is removed, merged, abbreviated or guessed.
+**You decide what goes on your cheat sheet. Jist does the boring part.** It works only from your own notes. Before anything is removed, merged, abbreviated or guessed, it brings you a concrete proposal to accept or change; the formatting it handles itself.
 
 ## Showcase
 
@@ -99,7 +99,7 @@ Jist splits the work. **Your AI agent** reads, understands and rewrites; **Jist'
 | **Structure** | Lecture order, repeated ideas and your own `#` notes to the AI are reviewed before rewriting | `outline` and `redundancy` find them; `reorder` moves sections without changing a word |
 | **Page fit** | You choose 1, 2, 3… A4 pages | Length model while editing; on a Mac with Word, the real layout and column-gap filling |
 | **Print** | Colour and black-and-white versions; a highlight-only mode for a finished sheet | Highlight limits are checked so the important things stay rare |
-| **You decide** | One specific question per decision, pointing to the exact spot in your own file | The build refuses to run until enough real questions have been answered |
+| **You decide** | Content: a concrete proposal per decision, pointing to the exact spot in your own file; answer a whole list in one reply. Format: Jist leads and reports | The build refuses to run until enough real questions have been answered |
 
 Nothing extra is printed: the sheet carries only your notes. A one-line credit sits in the Word file's properties (File → Info → Comments), never on the page.
 

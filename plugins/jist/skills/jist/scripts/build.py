@@ -5458,7 +5458,7 @@ QUESTIONS_FILE = "questions.json"
 QUESTION_FLOOR = 8
 PARTS = {
     "A": "structure (order, repeats, notes to the AI)",
-    "B": "rewriting & highlighting batches",
+    "B": "rewriting & highlighting (first batch; later batches are reported, not asked)",
     "C": "flagged pictures",
     "D": "page budget (pages, abbreviations, cuts)",
     "E": "doubts (uncertain readings, unclear notes or terms)",
@@ -5523,7 +5523,8 @@ def question_requirements(work_dir: Path, draft_path: Path = None) -> dict:
     over = led.get("overflow_lines", 0)
     req = {
         "A": max(2, len(led.get("structure_checks_with_findings", []))),
-        "B": max(2, math.ceil(sections / 4.0)),
+        # Highlighting is format: the user sets the taste on the first batch, then Jist continues on its own
+        "B": 1,
         "C": len(_flagged_needing_question(led)),
         "D": 1 + max(1, math.ceil(led.get("abbreviation_candidates", 0) / 8.0)) + math.ceil(max(0, over) / 20.0)
              + (1 if led.get("under_85pct_budget") else 0),
@@ -5552,10 +5553,17 @@ def log_question(work_dir: Path, part: str = None, question: str = None, about: 
     log = _load_json(path, {"questions": []})
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     if qid:
-        q = next((x for x in log["questions"] if x["id"] == qid), None)
-        if q is None:
-            return {"error": f"no question with id {qid}"}
-        q["answer"], q["answered_at"] = answer, now
+        # "q3,q4,q5": one reply to a numbered proposal list ("all as recommended except 2") answers each item
+        ids = [x.strip() for x in qid.split(",") if x.strip()]
+        found = [next((x for x in log["questions"] if x["id"] == i), None) for i in ids]
+        missing = [i for i, q in zip(ids, found) if q is None]
+        if missing:
+            return {"error": f"no question with id {', '.join(missing)}"}
+        for q in found:
+            q["answer"], q["answered_at"] = answer, now
+        if len(found) > 1:
+            path.write_text(json.dumps(log, indent=2, ensure_ascii=False), encoding="utf-8")
+            return {"answered": ids}
     else:
         if part not in PARTS:
             return {"error": f"part must be one of {list(PARTS)}"}
@@ -6136,7 +6144,7 @@ def main():
     p_lq.add_argument("--part", choices=list(PARTS), help="A structure, B rewriting, C pictures, D budget, E doubts")
     p_lq.add_argument("--question", default=None)
     p_lq.add_argument("--about", default=None, help="Picture path (part C) or doubt text (part E) the question is about")
-    p_lq.add_argument("--id", dest="qid", default=None, help="Question id to attach the answer to")
+    p_lq.add_argument("--id", dest="qid", default=None, help="Question id to attach the answer to; several ids (q3,q4,q5) when one reply answered a numbered list")
     p_lq.add_argument("--answer", default=None, help="The user's reply, in their own words")
 
     p_qg = sub.add_parser("question-gate", help="Check that enough specific questions were asked and answered")
